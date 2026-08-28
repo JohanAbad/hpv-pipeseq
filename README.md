@@ -1,45 +1,75 @@
 # HPV-PipeSeq - Human Papilome Virus Sequences Analysis Workflow
 *Laboratorio Para Ensayos Biologícos, Biologícos y Diagnosticos - ENBIDIA ESPOL*
 
+[![Nextflow](https://img.shields.io/badge/nextflow%20DSL2-%E2%89%A521.04.0-23aa62.svg?labelColor=000000)](https://www.nextflow.io/)
 [![run with conda](http://img.shields.io/badge/run%20with-conda-3EB049?labelColor=000000&logo=anaconda)](https://docs.conda.io/en/latest/)
 
-**HPV-Pipeseq** is a bioinformatics pipeline optimized for the processing, quality control, and genotyping of Human Papillomavirus (HPV) isolates from third-generation long-read sequencing data (**Oxford Nanopore Technologies - ONT**). 
 
-This workflow mitigates systematic terminal read noise and executes precise taxonomic assignments against the internationally curated reference database from **PaVE (The Papillomavirus Episteme)**.
+**HPV-Pipeseq** es un flujo de trabajo bioinformático diseñado para el procesamiento, control de calidad y genotipado de Virus del Papiloma Humano (VPH) a partir de datos de secuenciamiento del gen L1 usando **Oxford Nanopore Technologies (ONT)**
+
+Este flujo mitiga el ruido propio del proceso de secuenciación y reliza una asignación taxonomica contra secuencias referencia obtenidas de la base de datos curada PaVE.
 
 ---
 
-## Pipeline Architecture
+## Arquitectura del Flujo
 
-The pipeline is executed modularly within High-Performance Computing (**HPC**) distributed environments under the **SLURM** workload manager.
+El pipeline está diseñado en **Nextflow (DSL2)**, proporcionando modularidad y reproducibilidad automática tanto en estaciones de trabajo locales multinúcleo como en entornos distribuidos de Computación de Alto Rendimiento (**HPC**) gestionados por **SLURM**.
+
 ---
 
-## Environment Requirements
+## Requisitos del Entorno
 
-The pipeline is built on top of a virtualized `Conda` environment. Core dependencies utilized up to the current stage are:
-Bash
-# Served and installed on the HPC cluster
+HPV-PipeSeq se ejecuta sobre un entorno virtulizado con `Conda`. Las dependencias principales incluyen:
+
+- **Nextflow** (`v21.04.0+`)
+- **Chopper** (`v0.7.0+`)
+- **NanoPlot** (`v1.42.0+`) y **nanoQC** (`v0.9.4+`)
+- **Minimap2** (`v2.24+`)
+- **Samtools** (`v1.17+`)
+- **BCFtools** (`v1.17+`)
+
+```bash
+# Activación del entorno preconfigurado
 conda activate bioinfo
+```
+## Descripción Paso a Paso del Flujo de Trabajo
+<p align="center">
+<img width="576" height="332" alt="Captura de Pantalla 2026-08-28 a la(s) 08 47 47" src="https://github.com/user-attachments/assets/60b8f2bb-c299-4689-946f-690689052114" />
+</p>
 
-# Main dependencies:
-- chopper (v0.7.0+)
-- blast-plus (v2.14.0+)
-- pandas (v2.0.0+)
+1. **Control de Calidad y Recorte de Extremos** 
+   
+Las lecturas de Oxford Nanopore pasan por un control de calidad generando reportes visuales mediante NanoPlot y nanoQC. Las lecturas se filtran con Chopper para conservar únicamente aquellas con calidad promedio ≥Q12 y un rango de longitud de amplicón de 100 a 500 pb, seguido de un recorte de las últimas 25 bases (tail-crop) para eliminar bajas terminales de calidad y artefactos de secuenciación.  
 
-# Step-by-Step Execution Guide
-1. Quality Control and Asymmetric Trimming
-Visual inspections with nanoQC revealed a critical drop in base quality at the terminal ends of the reads (~Q10). To prevent artificial mismatches during downstream alignment, reads are filtered to maintain a minimum overall quality of Q12 and subjected to a strict asymmetric trim of the last 15 bases.
+3. **Indexación y Alineamiento de Lecturas Largas**
+   
+Las lecturas filtradas se mapean contra una multirreferencia compuesta por 224 genomas curados de VPH utilizando Minimap2 en modo específico para Nanopore (-ax map-ont). Los alineamientos se ordenan por coordenadas y se indexan con Samtools para generar los archivos BAM correspondientes.  
 
-# Internal execution via Chopper
-gunzip -c barcode18_18277.fastq.gz | chopper -q 12 --trim_end 15 | gzip > barcode18_18277_V2.fastq.gz
+4. **Llamado de Variantes (Variant Calling)**
+   
+Se identifican variantes genómicas (SNPs e InDels) en regiones con alta cobertura mediante BCFtools:  
 
-2. Header Purging and Format Conversion
-To guarantee clean output reports, the compressed FASTQ is transformed into a flat FASTA file. This process drops the quality score lines (special characters) and truncates the read identifier header at the first whitespace.
+```bash
+# Apilamiento
+bcftools mpileup
+```
 
-zcat barcode18_18277_V2.fastq.gz | awk 'NR%4==1 {print ">" substr($1,2)} NR%4==2 {print}' > barcode18_18277_clean.fasta
+Se define un umbral de profundidad elevado (-d 10000) para evitar el truncamiento arbitrario de lecturas en amplicones ultraprofundos.  
 
-3. Local Reference Database Construction (PaVE)
-A local custom database was structured using an internationally curated dataset of 224 official reference genomes retrieved via Entrez Batch from PaVE. The cluster indexes the database using:
-makeblastdb -in pave_hpv_ref.fasta -dbtype nucl -out references/blast_db/hpv_complete_db
-4. Homologous Similarity Search (BLASTN)
-Due to the intrinsic residual error rate of Nanopore sequencing, the algorithm is adjusted by forcing the standard blastn task and reducing the seed word size (word_size 7) to maximize L1 amplicon alignment sensitivity.
+```bash
+# Variant calling
+bcftools call -mv
+```
+aplicando un modelo multialélico para llamar únicamente las variantes reales respecto al conjunto de referencias.  
+
+
+4. **Filtrado de Genotipos y Generación de Consensos**
+
+Filtrado por Cobertura: Se identifican las referencias que alcanzan una profundidad media de secuenciación ≥30× mediante samtools coverage.  
+
+
+ ## Autores
+ * Johan Abad
+ * Eduardo Merejildo
+
+
