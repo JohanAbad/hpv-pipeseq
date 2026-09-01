@@ -198,7 +198,7 @@ workflow {
     GET_COV_GENOTYPES(MAPEO.out.bam_bai)
 
     positive_genotypes_ch = GET_COV_GENOTYPES.out.list_file
-        .splitCsv(sep: '\\t')
+        .splitCsv(sep: "\t")
         .map { sample_id, row ->
             return tuple(sample_id, row[0], row[1])
         }
