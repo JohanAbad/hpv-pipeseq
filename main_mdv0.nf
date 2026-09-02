@@ -30,32 +30,43 @@ params.min_depth    = 30.0
 
 process DETECT_MEDAKA_MODEL {
     tag "Detecting Medaka model"
+
     input:
     path any_fastq
+
     output:
     stdout emit: model_name
+
     script:
     """
     #!/bin/bash
-    # 1. Extraer la cadena de basecall_model_version_id de las primeras lecturas
+    # 1. Extraer la cadena de basecall_model_version_id de la cabecera (ej: dna_r10.4.1_e8.2_400bps_hac@v5.2.0)
     RAW_MODEL=\$(gzip -dc ${any_fastq} | head -n 4 | grep -o 'basecall_model_version_id=[^ ]*' | cut -d'=' -f2 | head -n 1)
 
-    # 2. Normalizar el formato (ej. dna_r10.4.1_e8.2_400bps_hac@v5.2.0 -> r1041_e82_400bps_hac)
-    CLEAN_KEY=\$(echo "\$RAW_MODEL" | sed -E 's/^dna_//; s/@.*//; s/\\.//g')
+    # 2. Normalizar a la sintaxis interna de Medaka (eliminar 'dna_', reemplazar '@' por '_', y quitar puntos antes de la versión)
+    # Ejemplo: dna_r10.4.1_e8.2_400bps_hac@v5.2.0 -> r1041_e82_400bps_hac_v5.2.0
+    CLEAN_KEY=\$(echo "\$RAW_MODEL" | sed -E 's/^dna_//; s/@/_/; s/r10\\.4\\.1/r1041/; s/e8\\.2/e82/')
 
-    # 3. Buscar si existe en la lista oficial de Medaka instalada
-    AVAILABLE=\$(medaka tools list_models)
-    MATCH=\$(echo "\$AVAILABLE" | grep "\$CLEAN_KEY" | tail -n 1)
+    # 3. Formatear la lista de modelos de Medaka a una sola columna limpia
+    # Elimina 'Available: ', cambia comas por saltos de línea y quita espacios
+    medaka tools list_models | sed 's/Available: //' | tr ',' '\\n' | tr -d ' ' > available_models.txt
+
+    # 4. Buscar coincidencia exacta o la versión más compatible
+    MATCH=\$(grep -w "\$CLEAN_KEY" available_models.txt | head -n 1)
+
+    if [ -z "\$MATCH" ]; then
+        # Si no coincide la versión exacta (ej. v5.2.0), buscar por química y precisión (ej: r1041_e82_400bps_hac)
+        BASE_PREFIX=\$(echo "\$CLEAN_KEY" | sed -E 's/_v[0-9].*//')
+        MATCH=\$(grep "^\${BASE_PREFIX}" available_models.txt | grep -v 'variant' | grep -v 'dwells' | tail -n 1)
+    fi
 
     if [ -n "\$MATCH" ]; then
         echo -n "\$MATCH"
     else
-        # Fallback seguro en caso de que no haya coincidencia exacta
-        echo -n "r1041_e82_400bps_hac_v4.2.0"
+        echo -n "r1041_e82_400bps_hac_v5.2.0"
     fi
     """
 }
-
 process INDEX_REFERENCE {
     tag "Indexing ${ref_fasta.name}"
     
@@ -154,7 +165,7 @@ process MEDAKA_CONSENSUS {
     input:
     tuple val(sample_id), val(genotype), val(depth), path(bam), path(bai)
     tuple path(ref_fasta), path(ref_fai)
-    val medaka_model   // <--- 1. Variable que recibe el modelo detectado dinámicamente
+    val medaka_model
 
     output:
     path "${sample_id}_consensus_*.fasta"         , emit: fasta
@@ -166,25 +177,42 @@ process MEDAKA_CONSENSUS {
     # 1. Extraer la referencia específica para este genotipo
     samtools faidx "${ref_fasta}" '${genotype}' > "target_ref.fasta"
 
-    # 2. Aislar las lecturas de este genotipo y convertirlas a FASTQ
+    # 2. Aislar las lecturas que mapean a este genotipo y convertirlas a FASTQ
     samtools view -b "${bam}" '${genotype}' | samtools fastq - > "target_reads.fastq"
 
-    # 3. Ejecutar medaka_consensus usando la variable dinámica ${medaka_model}
+    # 3. Generar secuencia consenso con Medaka
     medaka_consensus -i "target_reads.fastq" \
                      -d "target_ref.fasta" \
                      -o "medaka_out" \
                      -m "${medaka_model}" \
                      -t ${task.cpus}
 
-    # 4. Recuperar y renombrar salidas
-    cp medaka_out/consensus.fasta "${sample_id}_consensus_${safe_name}.fasta"
+    # 4. Detectar posiciones con baja cobertura 
+    samtools depth -a -r '${genotype}' "${bam}" | \
+    awk '\$3 < 5 {print \$1 "\t" (\$2-1) "\t" \$2}' > "low_cov_${safe_name}.bed"
+
+    # 5. Aplicar enmascaramiento con N sobre el FASTA
+    if [ -s "low_cov_${safe_name}.bed" ]; then
+        # Asegurar que el identificador en el FASTA coincida exactamente con la columna 1 del BED
+        sed -i.bak "s/^>.*/>${genotype}/" medaka_out/consensus.fasta
+
+        bedtools maskfasta -fi medaka_out/consensus.fasta \
+                           -bed "low_cov_${safe_name}.bed" \
+                           -fo "${sample_id}_consensus_${safe_name}.fasta" \
+                           -mc N
+    else
+        cp medaka_out/consensus.fasta "${sample_id}_consensus_${safe_name}.fasta"
+    fi
+
+    # 6. Renombrar la cabecera final para trazabilidad
+    sed -i.bak "s/^>.*/>${sample_id}_${safe_name}/" "${sample_id}_consensus_${safe_name}.fasta"
+
+    # 7. Rescatar el VCF
     if [ -f medaka_out/consensus.vcf ]; then
         cp medaka_out/consensus.vcf "${sample_id}_${safe_name}_consensus.vcf"
     fi
 
-    # 5. Renombrar cabecera en el FASTA
-    sed -i.bak "s/^>.*/>${sample_id}_${safe_name}/" "${sample_id}_consensus_${safe_name}.fasta"
-    rm -f *.bak "target_reads.fastq"
+    rm -f *.bak "target_reads.fastq" "low_cov_${safe_name}.bed"
     """
 }
 
