@@ -20,13 +20,41 @@ params.trim_end     = 25
 
 // Genotyping & Consensus Parameters
 params.min_depth    = 30.0
-params.medaka_model = "r1041_e82_400bps_sup_v4.2.0"
+
 
 /*
 ========================================================================================
     PROCESSES
 ========================================================================================
 */
+
+process DETECT_MEDAKA_MODEL {
+    tag "Detecting Medaka model"
+    input:
+    path any_fastq
+    output:
+    stdout emit: model_name
+    script:
+    """
+    #!/bin/bash
+    # 1. Extraer la cadena de basecall_model_version_id de las primeras lecturas
+    RAW_MODEL=\$(gzip -dc ${any_fastq} | head -n 4 | grep -o 'basecall_model_version_id=[^ ]*' | cut -d'=' -f2 | head -n 1)
+
+    # 2. Normalizar el formato (ej. dna_r10.4.1_e8.2_400bps_hac@v5.2.0 -> r1041_e82_400bps_hac)
+    CLEAN_KEY=\$(echo "\$RAW_MODEL" | sed -E 's/^dna_//; s/@.*//; s/\\.//g')
+
+    # 3. Buscar si existe en la lista oficial de Medaka instalada
+    AVAILABLE=\$(medaka tools list_models)
+    MATCH=\$(echo "\$AVAILABLE" | grep "\$CLEAN_KEY" | tail -n 1)
+
+    if [ -n "\$MATCH" ]; then
+        echo -n "\$MATCH"
+    else
+        # Fallback seguro en caso de que no haya coincidencia exacta
+        echo -n "r1041_e82_400bps_hac_v4.2.0"
+    fi
+    """
+}
 
 process INDEX_REFERENCE {
     tag "Indexing ${ref_fasta.name}"
@@ -126,35 +154,37 @@ process MEDAKA_CONSENSUS {
     input:
     tuple val(sample_id), val(genotype), val(depth), path(bam), path(bai)
     tuple path(ref_fasta), path(ref_fai)
+    val medaka_model   // <--- 1. Variable que recibe el modelo detectado dinámicamente
 
     output:
-    path "${sample_id}_consensus_*.fasta", emit: fasta
-    path "${sample_id}_*_variants.vcf"   , emit: vcf, optional: true
+    path "${sample_id}_consensus_*.fasta"         , emit: fasta
+    path "${sample_id}_*consensus.vcf"            , emit: vcf, optional: true
 
     script:
     def safe_name = genotype.replaceAll(/[^a-zA-Z0-9_-]/, "_")
     """
-    # 1. Extraer la secuencia de referencia especifica para este genotipo
+    # 1. Extraer la referencia específica para este genotipo
     samtools faidx "${ref_fasta}" '${genotype}' > "target_ref.fasta"
 
-    # 2. Aislar las lecturas que mapean exclusivamente a este genotipo
-    samtools view -b "${bam}" '${genotype}' > "target_reads.bam"
-    samtools index "target_reads.bam"
+    # 2. Aislar las lecturas de este genotipo y convertirlas a FASTQ
+    samtools view -b "${bam}" '${genotype}' | samtools fastq - > "target_reads.fastq"
 
-    # 3. Correr consensus neuronal con Medaka
-    medaka consensus "target_reads.bam" "${safe_name}_consensus.hdf" \
-        --model "${params.medaka_model}" \
-        --threads ${task.cpus}
+    # 3. Ejecutar medaka_consensus usando la variable dinámica ${medaka_model}
+    medaka_consensus -i "target_reads.fastq" \
+                     -d "target_ref.fasta" \
+                     -o "medaka_out" \
+                     -m "${medaka_model}" \
+                     -t ${task.cpus}
 
-    # 4. Generar el FASTA consenso pulido
-    medaka stitch "${safe_name}_consensus.hdf" "target_ref.fasta" "${sample_id}_consensus_${safe_name}.fasta"
+    # 4. Recuperar y renombrar salidas
+    cp medaka_out/consensus.fasta "${sample_id}_consensus_${safe_name}.fasta"
+    if [ -f medaka_out/consensus.vcf ]; then
+        cp medaka_out/consensus.vcf "${sample_id}_${safe_name}_consensus.vcf"
+    fi
 
-    # 5. Generar el VCF de variantes a partir del modelo
-    medaka tools annotate "${safe_name}_consensus.hdf" "target_ref.fasta" "target_reads.bam" "${sample_id}_${safe_name}_variants.vcf" || true
-
-    # 6. Renombrar la cabecera en el FASTA
+    # 5. Renombrar cabecera en el FASTA
     sed -i.bak "s/^>.*/>${sample_id}_${safe_name}/" "${sample_id}_consensus_${safe_name}.fasta"
-    rm -f *.bak *.hdf "target_reads.bam"*
+    rm -f *.bak "target_reads.fastq"
     """
 }
 
@@ -165,7 +195,7 @@ process MEDAKA_CONSENSUS {
 */
 
 workflow {
-    log.info """\\
+    log.info """\
     ========================================================================================
      H P V   G E N O T Y P I N G   P I P E L I N E   ( M E D A K A )
     ========================================================================================
@@ -178,35 +208,46 @@ workflow {
     Trim Head (bp)      : ${params.trim_start}
     Trim Tail (bp)      : ${params.trim_end}
     Min Consensus Depth : ${params.min_depth}x
-    Medaka Model        : ${params.medaka_model}
+    Medaka Model        : [Auto-detecting from FASTQ headers]
     ========================================================================================
     """
 
+    // 1. Canal de FASTQs crudos asignando ID de muestra
     fastq_ch = Channel.fromPath(params.fastqs, checkIfExists: true)
         .map { file ->
-            def matcher = (file.toString() =~ /(barcode\\d+)/)
+            def matcher = (file.toString() =~ /(barcode\d+)/)
             def sample_id = matcher ? matcher[0][1] : file.simpleName
             return tuple(sample_id, file)
         }
 
+    // 2. Indexar genoma de referencia
     ref_fasta_file = file(params.ref_fasta, checkIfExists: true)
     INDEX_REFERENCE(ref_fasta_file)
-    indexed_ref_ch = INDEX_REFERENCE.out.indexed_ref.first()
+    indexed_ref_ch = INDEX_REFERENCE.out.indexed_ref
 
+    // 3. Detección automática del modelo desde la primera lectura FASTQ
+    first_fastq = Channel.fromPath(params.fastqs, checkIfExists: true).first()
+    DETECT_MEDAKA_MODEL(first_fastq)
+    detected_model_ch = DETECT_MEDAKA_MODEL.out.model_name
+        .first()
+        .view { model -> ">>> Medaka model successfully detected: ${model.trim()} <<<" }
+
+    // 4. Control de calidad y alineamiento
     QC(fastq_ch)
     MAPEO(QC.out.fastq_qc, indexed_ref_ch)
     GET_COV_GENOTYPES(MAPEO.out.bam_bai)
 
+    // 5. Filtrar genotipos con cobertura suficiente
     positive_genotypes_ch = GET_COV_GENOTYPES.out.list_file
         .splitCsv(sep: "\t")
         .map { sample_id, row ->
             return tuple(sample_id, row[0], row[1])
         }
 
-    // Combinar los genotipos detectados con el archivo BAM de la muestra
+    // 6. Cruzar los genotipos detectados con el archivo BAM de la muestra
     medaka_inputs_ch = positive_genotypes_ch
         .combine(MAPEO.out.bam_bai, by: 0)
 
-    // Ejecutar el consenso y llamado de variantes con Medaka en paralelo
-    MEDAKA_CONSENSUS(medaka_inputs_ch, indexed_ref_ch)
+    // 7. Ejecutar Medaka pasando las entradas, la referencia y el modelo detectado
+    MEDAKA_CONSENSUS(medaka_inputs_ch, indexed_ref_ch, detected_model_ch)
 }
