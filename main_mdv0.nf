@@ -170,6 +170,7 @@ process MEDAKA_CONSENSUS {
     output:
     path "${sample_id}_consensus_*.fasta"         , emit: fasta
     path "${sample_id}_*consensus.vcf"            , emit: vcf, optional: true
+    path "${sample_id}_*_depth.tsv"               , emit: depth_tsv
 
     script:
     def safe_name = genotype.replaceAll(/[^a-zA-Z0-9_-]/, "_")
@@ -177,42 +178,53 @@ process MEDAKA_CONSENSUS {
     # 1. Extraer la referencia específica para este genotipo
     samtools faidx "${ref_fasta}" '${genotype}' > "target_ref.fasta"
 
-    # 2. Aislar las lecturas que mapean a este genotipo y convertirlas a FASTQ
+    # 2. Aislar las lecturas de este genotipo en FASTQ
     samtools view -b "${bam}" '${genotype}' | samtools fastq - > "target_reads.fastq"
 
-    # 3. Generar secuencia consenso con Medaka
+    # 3. Generar consenso con Medaka usando -r N nativo
     medaka_consensus -i "target_reads.fastq" \
                      -d "target_ref.fasta" \
                      -o "medaka_out" \
                      -m "${medaka_model}" \
+                     -r N \
                      -t ${task.cpus}
 
-    # 4. Detectar posiciones con baja cobertura 
-    samtools depth -a -r '${genotype}' "${bam}" | \
-    awk '\$3 < 5 {print \$1 "\t" (\$2-1) "\t" \$2}' > "low_cov_${safe_name}.bed"
+    # 4. Copiar consenso generado al archivo esperado
+    cp medaka_out/consensus.fasta "${sample_id}_consensus_${safe_name}.fasta"
 
-    # 5. Aplicar enmascaramiento con N sobre el FASTA
-    if [ -s "low_cov_${safe_name}.bed" ]; then
-        # Asegurar que el identificador en el FASTA coincida exactamente con la columna 1 del BED
-        sed -i.bak "s/^>.*/>${genotype}/" medaka_out/consensus.fasta
-
-        bedtools maskfasta -fi medaka_out/consensus.fasta \
-                           -bed "low_cov_${safe_name}.bed" \
-                           -fo "${sample_id}_consensus_${safe_name}.fasta" \
-                           -mc N
-    else
-        cp medaka_out/consensus.fasta "${sample_id}_consensus_${safe_name}.fasta"
-    fi
-
-    # 6. Renombrar la cabecera final para trazabilidad
+    # 5. Renombrar cabecera en el FASTA
     sed -i.bak "s/^>.*/>${sample_id}_${safe_name}/" "${sample_id}_consensus_${safe_name}.fasta"
 
-    # 7. Rescatar el VCF
+    # 6. Generar perfil de cobertura base a base para los gráficos de amplicón
+    samtools depth -a -r '${genotype}' "${bam}" > "${sample_id}_${safe_name}_depth.tsv"
+
+    # 7. Rescatar el VCF si fue generado
     if [ -f medaka_out/consensus.vcf ]; then
         cp medaka_out/consensus.vcf "${sample_id}_${safe_name}_consensus.vcf"
     fi
 
-    rm -f *.bak "target_reads.fastq" "low_cov_${safe_name}.bed"
+    rm -f *.bak "target_reads.fastq"
+    """
+}
+
+process GENERATE_REPORT {
+    tag "Generating HPV HTML Reports"
+    publishDir path: "${params.outdir}/global_report", mode: 'copy'
+
+    input:
+    path cov_files
+    path fasta_files
+
+    output:
+    path "hpv_pipeline_report.html", emit: global_report
+    path "reporte_*.html"          , emit: individual_reports
+
+    script:
+    """
+    python3 ${projectDir}/bin/generate_report.py \
+        --cov-files ${cov_files} \
+        --fasta-files ${fasta_files} \
+        --output-html hpv_pipeline_report.html
     """
 }
 
@@ -276,6 +288,14 @@ workflow {
     medaka_inputs_ch = positive_genotypes_ch
         .combine(MAPEO.out.bam_bai, by: 0)
 
-    // 7. Ejecutar Medaka pasando las entradas, la referencia y el modelo detectado
+   // 7. Ejecutar Medaka
     MEDAKA_CONSENSUS(medaka_inputs_ch, indexed_ref_ch, detected_model_ch)
+
+    // Recolectar archivos de todos los barcodes
+    all_cov_ch   = GET_COV_GENOTYPES.out.list_file.map { it[1] }.collect()
+    all_fastas_ch = MEDAKA_CONSENSUS.out.fasta.collect()
+    all_depth_ch  = MEDAKA_CONSENSUS.out.depth_tsv.collect()
+
+    // Generar reporte consolidado
+    GENERATE_REPORT(all_cov_ch, all_fastas_ch, all_depth_ch)
 }
