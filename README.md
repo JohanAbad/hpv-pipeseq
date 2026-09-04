@@ -26,7 +26,7 @@ HPV-PipeSeq se ejecuta sobre un entorno virtulizado con `Conda`. Las dependencia
 - **NanoPlot** (`v1.42.0+`) y **nanoQC** (`v0.9.4+`)
 - **Minimap2** (`v2.24+`)
 - **Samtools** (`v1.17+`)
-- **BCFtools** (`v1.17+`)
+- **Medaka** (`v1.17+`)
 
 ```bash
 # Activación del entorno preconfigurado
@@ -34,38 +34,85 @@ conda activate bioinfo
 ```
 ## Descripción Paso a Paso del Flujo de Trabajo
 <p align="center">
-<img width="576" height="332" alt="Captura de Pantalla 2026-08-28 a la(s) 08 47 47" src="https://github.com/user-attachments/assets/60b8f2bb-c299-4689-946f-690689052114" />
+<img width="828" height="463" alt="Captura de pantalla 2026-09-04 a la(s) 10 06 12 a  m" src="https://github.com/user-attachments/assets/141c0167-6ecc-4dc2-b04e-08b2779703c5" />
 </p>
 
-1. **Control de Calidad y Recorte de Extremos** 
+0. **Preparación del entorno**
+   Para crear y activar el entorno necesario:
    
-Las lecturas de Oxford Nanopore pasan por un control de calidad generando reportes visuales mediante NanoPlot y nanoQC. Las lecturas se filtran con Chopper para conservar únicamente aquellas con calidad promedio ≥Q12 y un rango de longitud de amplicón de 100 a 500 pb, seguido de un recorte de las últimas 25 bases (tail-crop) para eliminar bajas terminales de calidad y artefactos de secuenciación.  
-
-3. **Indexación y Alineamiento de Lecturas Largas**
-   
-Las lecturas filtradas se mapean contra una multirreferencia compuesta por 224 genomas curados de VPH utilizando Minimap2 en modo específico para Nanopore (-ax map-ont). Los alineamientos se ordenan por coordenadas y se indexan con Samtools para generar los archivos BAM correspondientes.  
-
-4. **Llamado de Variantes (Variant Calling)**
-   
-Se identifican variantes genómicas (SNPs e InDels) en regiones con alta cobertura mediante BCFtools:  
-
 ```bash
-# Apilamiento
-bcftools mpileup
+   conda create -n bioinfo -c conda-forge -c bioconda -y \
+    python=3.10 pandas biopython nextflow minimap2 samtools chopper nanoplot medaka
+
+conda activate bioinfo
+pip install nanoqc
 ```
 
-Se define un umbral de profundidad elevado (-d 10000) para evitar el truncamiento arbitrario de lecturas en amplicones ultraprofundos.  
+1. **Unificación de Múltiples FASTQ (CONCAT_FASTQS)**
+Los secuenciadores ONT y guías de basecalling (MinKNOW/Dorado) suelen segmentar la salida de cada barcode en varios archivos comprimidos (_0.fastq.gz, _1.fastq.gz, etc.). Nextflow agrupa automáticamente todas las partes pertenecientes al mismo barcode y las concatena en un único flujo comprimido de lecturas crudas (<sample_id>_merged.fastq.gz).
+
+2. **Autodetección del Modelo Medaka (DETECT_MEDAKA_MODEL)**
+El pipeline inspecciona los headers de las lecturas para extraer la etiqueta basecall_model_version_id (por ejemplo, dna_r10.4.1_e8.2_400bps_hac@v5.2.0). Normaliza el identificador frente al catálogo interno de medaka tools list_models y selecciona dinámicamente el modelo exacto o compatible para evitar sesgos de corrección.
+
+3. **Control de Calidad y Recorte en Dos Etapas (QC)**
+Se generan métricas de secuenciación visuales con NanoPlot y nanoQC a través de tres estados:  
+
+- Estado V0: Calidad cruda.  
+- Estado V1: Filtrado por calidad (Q≥12) y rango de longitud de amplicón (100 a 500 pb) mediante Chopper.  
+- Estado V2: Recorte específico de extremos (tailcrop de 25 pb) para suprimir adaptadores o caídas de señal terminal.
+
+4. **Mapeo con Minimap2 (MAPEO)**
+Las lecturas filtradas se alinean frente a la multirreferencia de 224 genotipos de VPH del gen L1 usando Minimap2 en modo -ax map-ont. Los alineamientos se ordenan por coordenadas y se indexan con Samtools para producir archivos BAM optimizados.  
+
+5. **Detección y Filtrado de Genotipos (GET_COV_GENOTYPES)**
+Se calcula la profundidad media base a base por genotipo usando samtools coverage. Únicamente los genotipos que superan el umbral  parametrizado (params.min_depth, por defecto ≥30×) son clasificados como detecciones positivas y enviados al proceso de pulido.
+
+6. **Pulido de Consenso con Medaka (MEDAKA_CONSENSUS)**
+Para cada genotipo confirmado en la muestra:  
+ - Se aísla la secuencia de referencia específica con samtools faidx.  
+ - Se extraen exclusivamente las lecturas que mapearon a dicho genotipo.
+ - Se llama al proceso Medaka (medaka_consensus) con el parámetro nativo -r N para generar la secuencia consenso corregida frente a homopolímeros e indels típicos de nanoporos.  
+Se calcula el perfil posicional de profundidad con samtools depth -a y se renombra la cabecera FASTA con la codificación ${sample_id}_${genotipo}.
+
+7. **Compilación de Reportes Clínicos (GENERATE_REPORT)**
+El script generate_report.py recopila los datos de cobertura y los consensos FASTA:  
+
+- Clasificación Oncológica (IARC): Categoriza cada detección en Alto Riesgo (HR), Riesgo Probable o Bajo Riesgo / No oncogénico.  
+- Métricas de Completitud: Determina el porcentaje de bases resueltas (excluyendo ambigüedades N) respecto al tamaño teórico del amplicón.  
+- Reporte Global (hpv_pipeline_report.html): Panel interactivo con tarjetas KPI de resumen, accesos rápidos por paciente con advertencias de riesgo y tablas de cobertura.  
+- Reportes Individuales (reporte_<sample_id>.html): Informes limpios con maquetación para impresión o exportación directa a PDF.
+
+# Modo de Uso
+Es necesario tener el entorno de Conda activo:
 
 ```bash
-# Variant calling
-bcftools call -mv
+   conda activate bioinfo
 ```
-aplicando un modelo multialélico para llamar únicamente las variantes reales respecto al conjunto de referencias.  
+Ejecuta el pipeline localmente:
 
 
-4. **Filtrado de Genotipos y Generación de Consensos**
+```bash
+   nextflow run mainm.nf \
+    -profile local \
+    --fastqs "ruta/a/fastq_pass/barcode*/*.fastq.gz" \
+    --ref_fasta "./references/224_references.fasta" \
+    --sample_sheet "./data_test/sample_sheet.csv" \
+    --outdir "./results_nombre"
+```
 
-Filtrado por Cobertura: Se identifican las referencias que alcanzan una profundidad media de secuenciación ≥30× mediante samtools coverage.  
+
+| Parámetro | Valor por Defecto | Descripción |
+| :--- | :--- | :--- |
+| `--fastqs` | `barcode*/*.fastq.gz` | Patrón de búsqueda para las lecturas de entrada[cite: 6] |
+| `--ref_fasta` | `224_references.fasta` | Archivo FASTA multifasta con referencias curadas de PaVE[cite: 5, 6] |
+| `--sample_sheet` | `data_test/sample_sheet.csv` | Archivo CSV de mapeo Barcode $\rightarrow$ Alias del paciente[cite: 6] |
+| `--outdir` | `./results_mix` | Directorio de destino para reportes, BAMs y consensos[cite: 6] |
+| `--min_qual` | `12` | Calidad de base media mínima ($Q$-score en Chopper)[cite: 6] |
+| `--min_len` | `100` | Longitud mínima del amplicón en pb[cite: 6] |
+| `--max_len` | `500` | Longitud máxima del amplicón en pb[cite: 6] |
+| `--trim_start` | `0` | Bases recortadas del extremo 5' (headcrop)[cite: 6] |
+| `--trim_end` | `25` | Bases recortadas del extremo 3' (tailcrop)[cite: 6] |
+| `--min_depth` | `30.0` | Cobertura mínima requerida para llamar un genotipo[cite: 6] |
 
 
  ## Autores
