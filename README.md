@@ -105,16 +105,16 @@ Ejecuta el pipeline localmente:
 
 | Parámetro | Valor por Defecto | Descripción |
 | :--- | :--- | :--- |
-| `--fastqs` | `barcode*/*.fastq.gz` | Patrón de búsqueda para las lecturas de entrada[cite: 6] |
-| `--ref_fasta` | `224_references.fasta` | Archivo FASTA multifasta con referencias curadas de PaVE[cite: 5, 6] |
-| `--sample_sheet` | `data_test/sample_sheet.csv` | Archivo CSV de mapeo Barcode $\rightarrow$ Alias del paciente[cite: 6] |
-| `--outdir` | `./results_mix` | Directorio de destino para reportes, BAMs y consensos[cite: 6] |
-| `--min_qual` | `12` | Calidad de base media mínima ($Q$-score en Chopper)[cite: 6] |
-| `--min_len` | `100` | Longitud mínima del amplicón en pb[cite: 6] |
-| `--max_len` | `500` | Longitud máxima del amplicón en pb[cite: 6] |
-| `--trim_start` | `0` | Bases recortadas del extremo 5' (headcrop)[cite: 6] |
-| `--trim_end` | `25` | Bases recortadas del extremo 3' (tailcrop)[cite: 6] |
-| `--min_depth` | `30.0` | Cobertura mínima requerida para llamar un genotipo[cite: 6] |
+| `--fastqs` | `barcode*/*.fastq.gz` | Patrón de búsqueda para las lecturas de entrada|
+| `--ref_fasta` | `224_references.fasta` | Archivo FASTA multifasta con referencias curadas de PaVE|
+| `--sample_sheet` | `data_test/sample_sheet.csv` | Archivo CSV de mapeo Barcode $\rightarrow$ Alias del paciente|
+| `--outdir` | `./results_mix` | Directorio de destino para reportes, BAMs y consensos|
+| `--min_qual` | `12` | Calidad de base media mínima ($Q$-score en Chopper)|
+| `--min_len` | `100` | Longitud mínima del amplicón en pb|
+| `--max_len` | `500` | Longitud máxima del amplicón en pb|
+| `--trim_start` | `0` | Bases recortadas del extremo 5' (headcrop)|
+| `--trim_end` | `25` | Bases recortadas del extremo 3' (tailcrop)|
+| `--min_depth` | `30.0` | Cobertura mínima requerida para llamar un genotipo|
 
 
  ## Autores
