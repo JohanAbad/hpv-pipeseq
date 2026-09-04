@@ -33,8 +33,10 @@ HPV-PipeSeq se ejecuta sobre un entorno virtulizado con `Conda`. Las dependencia
 conda activate bioinfo
 ```
 ## Descripción Paso a Paso del Flujo de Trabajo
+
+
 <p align="center">
-<img width="828" height="463" alt="Captura de pantalla 2026-09-04 a la(s) 10 06 12 a  m" src="https://github.com/user-attachments/assets/141c0167-6ecc-4dc2-b04e-08b2779703c5" />
+<img width="833" height="461" alt="Captura de pantalla 2026-09-04 a la(s) 10 37 05 a  m" src="https://github.com/user-attachments/assets/f98ef824-1c5f-4c58-844d-b29577f68fee" />
 </p>
 
 0. **Preparación del entorno**
