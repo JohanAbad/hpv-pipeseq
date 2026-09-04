@@ -17,6 +17,7 @@ params.min_len      = 100
 params.max_len      = 500
 params.trim_start   = 0
 params.trim_end     = 25
+params.sample_sheet = "${projectDir}/data_test/sample_sheet.csv"
 
 // Genotyping & Consensus Parameters
 params.min_depth    = 30.0
@@ -27,6 +28,21 @@ params.min_depth    = 30.0
     PROCESSES
 ========================================================================================
 */
+
+process CONCAT_FASTQS {
+    tag "Unificando ${sample_id}"
+
+    input:
+    tuple val(sample_id), path(fastqs)
+
+    output:
+    tuple val(sample_id), path("${sample_id}_merged.fastq.gz"), emit: merged_fastq
+
+    script:
+    """
+    cat ${fastqs} > "${sample_id}_merged.fastq.gz"
+    """
+}
 
 process DETECT_MEDAKA_MODEL {
     tag "Detecting Medaka model"
@@ -67,6 +83,7 @@ process DETECT_MEDAKA_MODEL {
     fi
     """
 }
+
 process INDEX_REFERENCE {
     tag "Indexing ${ref_fasta.name}"
     
@@ -144,6 +161,7 @@ process MAPEO {
 
 process GET_COV_GENOTYPES {
     tag "Filtering Genotypes ${sample_id}"
+    publishDir path: { "${params.outdir}/${sample_id}" }, mode: 'copy'
 
     input:
     tuple val(sample_id), path(bam), path(bai)
@@ -214,16 +232,19 @@ process GENERATE_REPORT {
     input:
     path cov_files
     path fasta_files
+    path sample_sheet
 
     output:
     path "hpv_pipeline_report.html", emit: global_report
     path "reporte_*.html"          , emit: individual_reports
 
     script:
+    def sheet_flag = sample_sheet.name != 'NO_FILE' ? "--sample-sheet ${sample_sheet}" : ""
     """
     python3 ${projectDir}/bin/generate_report.py \
         --cov-files ${cov_files} \
         --fasta-files ${fasta_files} \
+        ${sheet_flag} \
         --output-html hpv_pipeline_report.html
     """
 }
@@ -235,67 +256,87 @@ process GENERATE_REPORT {
 */
 
 workflow {
-    log.info """\
+    log.info """\\
     ========================================================================================
      H P V   G E N O T Y P I N G   P I P E L I N E   ( M E D A K A )
     ========================================================================================
-    Input FASTQs        : ${params.fastqs}
-    Reference FASTA     : ${params.ref_fasta}
-    Output Directory    : ${params.outdir}
-    Min Quality Score   : ${params.min_qual}
-    Min Read Length     : ${params.min_len}
-    Max Read Length     : ${params.max_len}
-    Trim Head (bp)      : ${params.trim_start}
-    Trim Tail (bp)      : ${params.trim_end}
-    Min Consensus Depth : ${params.min_depth}x
-    Medaka Model        : [Auto-detecting from FASTQ headers]
+    Input FASTQs         : ${params.fastqs}
+    Reference FASTA      : ${params.ref_fasta}
+    Output Directory     : ${params.outdir}
+    Min Quality Score    : ${params.min_qual}
+    Min Read Length      : ${params.min_len}
+    Max Read Length      : ${params.max_len}
+    Trim Head (bp)       : ${params.trim_start}
+    Trim Tail (bp)       : ${params.trim_end}
+    Min Consensus Depth  : ${params.min_depth}x
+    Medaka Model         : [Auto-detecting from FASTQ headers]
     ========================================================================================
     """
 
-    // 1. Canal de FASTQs crudos asignando ID de muestra
-    fastq_ch = Channel.fromPath(params.fastqs, checkIfExists: true)
-        .map { file ->
-            def matcher = (file.toString() =~ /(barcode\d+)/)
-            def sample_id = matcher ? matcher[0][1] : file.simpleName
-            return tuple(sample_id, file)
+    // 1. Canal de FASTQs vinculando Sample Sheet y agrupando múltiples partes por muestra
+    def sample_map = [:]
+    def sheet_file = file(params.sample_sheet)
+    
+    if (sheet_file.exists()) {
+        sheet_file.splitCsv(header: true).each { row ->
+            def keys = row.keySet() as List
+            if (keys.size() >= 2) {
+                def b_id = row[keys[0]].toString().trim()
+                def p_id = row[keys[1]].toString().trim()
+                if (b_id && p_id) {
+                    sample_map[b_id] = p_id
+                }
+            }
         }
+    }
 
-    // 2. Indexar genoma de referencia
+    raw_fastqs_ch = Channel.fromPath(params.fastqs, checkIfExists: true)
+        .map { file ->
+            def raw_barcode = file.toString().find(/barcode[0-9]+/) ?: file.parent.name
+            def final_id = sample_map.get(raw_barcode, raw_barcode)
+            return tuple(final_id, file)
+        }
+        .groupTuple()
+
+    // 2. Unificar fragmentos de lectura
+    CONCAT_FASTQS(raw_fastqs_ch)
+
+    // 3. Indexar genoma de referencia
     ref_fasta_file = file(params.ref_fasta, checkIfExists: true)
     INDEX_REFERENCE(ref_fasta_file)
     indexed_ref_ch = INDEX_REFERENCE.out.indexed_ref
 
-    // 3. Detección automática del modelo desde la primera lectura FASTQ
+    // 4. Detección automática del modelo
     first_fastq = Channel.fromPath(params.fastqs, checkIfExists: true).first()
     DETECT_MEDAKA_MODEL(first_fastq)
     detected_model_ch = DETECT_MEDAKA_MODEL.out.model_name
         .first()
         .view { model -> ">>> Medaka model successfully detected: ${model.trim()} <<<" }
 
-    // 4. Control de calidad y alineamiento
-    QC(fastq_ch)
+    // 5. Control de calidad sobre lecturas unificadas y mapeo
+    QC(CONCAT_FASTQS.out.merged_fastq)
     MAPEO(QC.out.fastq_qc, indexed_ref_ch)
     GET_COV_GENOTYPES(MAPEO.out.bam_bai)
 
-    // 5. Filtrar genotipos con cobertura suficiente
+    // 6. Filtrar genotipos con cobertura suficiente
     positive_genotypes_ch = GET_COV_GENOTYPES.out.list_file
         .splitCsv(sep: "\t")
         .map { sample_id, row ->
             return tuple(sample_id, row[0], row[1])
         }
 
-    // 6. Cruzar los genotipos detectados con el archivo BAM de la muestra
+    // 7. Cruzar genotipos detectados con BAM
     medaka_inputs_ch = positive_genotypes_ch
         .combine(MAPEO.out.bam_bai, by: 0)
 
-   // 7. Ejecutar Medaka
+    // 8. Medaka consensus en pasada única
     MEDAKA_CONSENSUS(medaka_inputs_ch, indexed_ref_ch, detected_model_ch)
 
-    // Recolectar archivos de todos los barcodes
-    all_cov_ch   = GET_COV_GENOTYPES.out.list_file.map { it[1] }.collect()
+    // 9. Recolectar archivos y generar reporte
+    all_cov_ch    = GET_COV_GENOTYPES.out.list_file.map { it[1] }.collect()
     all_fastas_ch = MEDAKA_CONSENSUS.out.fasta.collect()
     all_depth_ch  = MEDAKA_CONSENSUS.out.depth_tsv.collect()
 
-    // Generar reporte consolidado
-    GENERATE_REPORT(all_cov_ch, all_fastas_ch, all_depth_ch)
+    sheet_ch = params.sample_sheet ? file(params.sample_sheet) : file('NO_FILE')
+    GENERATE_REPORT(all_cov_ch, all_fastas_ch, sheet_ch)
 }
