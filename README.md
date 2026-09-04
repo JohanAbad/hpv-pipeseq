@@ -1,4 +1,4 @@
-# HPV-PipeSeq - Human Papilome Virus Sequences Analysis Workflow
+# HPV-PipeSeq - Human Papilloma Virus Sequences Analysis Workflow
 *Laboratorio Para Ensayos Biologícos, Biologícos y Diagnosticos - ENBIDIA ESPOL*
 
 [![Nextflow](https://img.shields.io/badge/nextflow%20DSL2-%E2%89%A521.04.0-23aa62.svg?labelColor=000000)](https://www.nextflow.io/)
