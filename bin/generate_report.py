@@ -10,30 +10,76 @@ HIGH_RISK = {"16", "18", "31", "33", "35", "39", "45", "51", "52", "56", "58", "
 PROB_HIGH_RISK = {"26", "53", "66", "67", "70", "73", "82"}
 
 def clean_genotype_name(raw_name):
-    """Convierte identificadores crudos a 'HPV Genotipo XX'."""
+    """Convierte cadenas como 'HPV52_L1_lcl_Human' a ('HPV Genotipo 52', '52')."""
     m = re.search(r"HPV(\d+)", raw_name, re.IGNORECASE)
     if m:
         return f"HPV Genotipo {m.group(1)}", m.group(1)
     return raw_name, None
 
 def get_risk_info(genotype_num):
-    """Devuelve categoría de riesgo, color del badge y nivel de severidad."""
+    """Devuelve etiqueta de riesgo, color del texto y del badge."""
     if genotype_num in HIGH_RISK:
-        return "Alto Riesgo (HR)", "#dc2626", "#fef2f2", 3  # rojo
+        return "Alto Riesgo (HR)", "#dc2626", "#fef2f2", 3
     elif genotype_num in PROB_HIGH_RISK:
-        return "Riesgo Probable", "#d97706", "#fffbeb", 2   # ámbar
-    return "Bajo Riesgo / No oncogénico", "#53ad32", "#f2f9ef", 1  # verde
+        return "Riesgo Probable", "#d97706", "#fffbeb", 2
+    return "Bajo Riesgo / No oncogénico", "#53ad32", "#f2f9ef", 1
+
+def load_sample_mapping(sample_sheet_path):
+    """Carga mapeo flexible barcode -> patient_id."""
+    mapping = {}
+    if not sample_sheet_path or not os.path.exists(sample_sheet_path):
+        return mapping
+
+    try:
+        with open(sample_sheet_path, 'r', encoding='utf-8') as f:
+            first_line = f.readline()
+            sep = '\t' if '\t' in first_line else (';' if ';' in first_line else ',')
+
+        df = pd.read_csv(sample_sheet_path, sep=sep)
+        b_col = next((c for c in df.columns if any(k in str(c).lower() for k in ["barcode", "sample_id", "alias"])), None)
+        p_col = next((c for c in df.columns if any(k in str(c).lower() for k in ["patient", "codigo", "code", "paciente", "id", "muestra", "nombre"])), None)
+
+        if not b_col or not p_col or b_col == p_col:
+            if len(df.columns) >= 2:
+                b_col = df.columns[0]
+                p_col = df.columns[1]
+
+        if b_col and p_col:
+            for _, row in df.iterrows():
+                b_val = str(row[b_col]).strip()
+                p_val = str(row[p_col]).strip()
+                if b_val and p_val and p_val.lower() != "nan":
+                    mapping[b_val] = p_val
+    except Exception as e:
+        print(f"[ADVERTENCIA] Error leyendo sample_sheet: {e}")
+
+    return mapping
+
+def resolve_id(raw_str, mapping):
+    """Obtiene el ID de paciente final si viene en bruto como barcode o ya mapeado."""
+    raw_clean = raw_str.strip()
+    # Si ya coincide con un código de paciente existente
+    if raw_clean in mapping.values():
+        return raw_clean
+    # Si coincide con la clave de barcode directa
+    if raw_clean in mapping:
+        return mapping[raw_clean]
+    # Si contiene una subcadena tipo barcode12
+    m = re.search(r"(barcode\d+)", raw_clean, re.IGNORECASE)
+    if m and m.group(1) in mapping:
+        return mapping[m.group(1)]
+    return raw_clean
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Reporte HTML de Genotipado VPH")
     parser.add_argument("--cov-files", nargs="+", required=True, help="Archivos positive_genotypes.tsv")
     parser.add_argument("--fasta-files", nargs="+", required=True, help="Archivos FASTA generados por Medaka")
+    parser.add_argument("--sample-sheet", default=None, help="Ruta al sample_sheet.csv")
     parser.add_argument("--depth-files", nargs="*", default=[], help="No utilizado")
     parser.add_argument("--output-html", default="hpv_pipeline_report.html", help="Ruta del HTML resultante")
     return parser.parse_args()
 
 def build_patient_html(sample_id, rows_table_html):
-    """Construye el documento HTML independiente y autocontenido para el paciente."""
     return f"""<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -41,123 +87,40 @@ def build_patient_html(sample_id, rows_table_html):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Reporte Individual VPH - {sample_id}</title>
     <style>
-        @page {{
-            size: A4 portrait;
-            margin: 15mm;
-        }}
-        * {{
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-            box-sizing: border-box;
-        }}
+        @page {{ size: A4 portrait; margin: 15mm; }}
+        * {{ -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; box-sizing: border-box; }}
         body {{
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-            margin: 0;
-            padding: 2rem;
-            color: #1f2937;
-            background-color: #ffffff;
+            margin: 0; padding: 2rem; color: #1f2937; background-color: #ffffff;
         }}
-        .container {{
-            max-width: 900px;
-            margin: 0 auto;
-        }}
+        .container {{ max-width: 900px; margin: 0 auto; }}
         .header {{
-            border-bottom: 3px solid #53ad32;
-            padding-bottom: 1.25rem;
-            margin-bottom: 1.75rem;
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
+            border-bottom: 3px solid #53ad32; padding-bottom: 1.25rem; margin-bottom: 1.75rem;
+            display: flex; justify-content: space-between; align-items: flex-start;
         }}
-        .title {{
-            font-size: 1.4rem;
-            font-weight: 800;
-            color: #53ad32 !important;
-            margin: 0;
-            letter-spacing: -0.01em;
-        }}
-        .subtitle {{
-            font-size: 0.85rem;
-            color: #64748b;
-            margin-top: 0.35rem;
-            font-weight: 500;
-        }}
+        .title {{ font-size: 1.4rem; font-weight: 800; color: #53ad32 !important; margin: 0; }}
+        .subtitle {{ font-size: 0.85rem; color: #64748b; margin-top: 0.35rem; font-weight: 500; }}
         .patient-box {{
-            background-color: #f8fafc;
-            border: 1px solid #e2e8f0;
-            border-left: 4px solid #53ad32;
-            border-radius: 4px;
-            padding: 1rem 1.25rem;
-            margin-bottom: 1.75rem;
-            font-size: 0.9rem;
-            line-height: 1.6;
+            background-color: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #53ad32;
+            border-radius: 4px; padding: 1rem 1.25rem; margin-bottom: 1.75rem; font-size: 0.9rem; line-height: 1.6;
         }}
         .print-btn {{
-            background: #53ad32;
-            color: #ffffff;
-            border: none;
-            border-radius: 0.375rem;
-            padding: 0.45rem 0.85rem;
-            font-size: 0.8rem;
-            font-weight: 600;
-            cursor: pointer;
+            background: #53ad32; color: #ffffff; border: none; border-radius: 0.375rem;
+            padding: 0.45rem 0.85rem; font-size: 0.8rem; font-weight: 600; cursor: pointer;
         }}
-        .print-btn:hover {{
-            opacity: 0.9;
-        }}
-        table {{
-            width: 100%;
-            border-collapse: collapse;
-            text-align: left;
-            font-size: 0.875rem;
-        }}
-        th, td {{
-            padding: 0.85rem 1rem;
-            border-bottom: 1px solid #e2e8f0;
-        }}
-        th {{
-            background-color: #f8fafc !important;
-            color: #64748b;
-            font-size: 0.75rem;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-        }}
+        .print-btn:hover {{ opacity: 0.9; }}
+        table {{ width: 100%; border-collapse: collapse; text-align: left; font-size: 0.875rem; }}
+        th, td {{ padding: 0.85rem 1rem; border-bottom: 1px solid #e2e8f0; }}
+        th {{ background-color: #f8fafc !important; color: #64748b; font-size: 0.75rem; font-weight: 700; text-transform: uppercase; }}
         .font-bold {{ font-weight: 600; color: #111827; }}
-        .badge {{
-            padding: 0.25rem 0.65rem;
-            border-radius: 9999px;
-            font-size: 0.75rem;
-            font-weight: 700;
-            display: inline-block;
-        }}
+        .badge {{ padding: 0.25rem 0.65rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 700; display: inline-block; }}
         .progress-bar {{
-            background-color: #e2e8f0;
-            border-radius: 9999px;
-            height: 7px;
-            width: 80px;
-            display: inline-block;
-            vertical-align: middle;
-            margin-right: 0.4rem;
-            overflow: hidden;
+            background-color: #e2e8f0; border-radius: 9999px; height: 7px; width: 80px;
+            display: inline-block; vertical-align: middle; margin-right: 0.4rem; overflow: hidden;
         }}
-        .progress-fill {{
-            background-color: #53ad32 !important;
-            height: 100%;
-            border-radius: 9999px;
-        }}
-        .footer-note {{
-            margin-top: 3rem;
-            padding-top: 1rem;
-            border-top: 1px solid #e2e8f0;
-            font-size: 0.75rem;
-            color: #94a3b8;
-            text-align: center;
-        }}
-        @media print {{
-            body {{ padding: 0; }}
-            .print-btn {{ display: none !important; }}
-        }}
+        .progress-fill {{ background-color: #53ad32 !important; height: 100%; border-radius: 9999px; }}
+        .footer-note {{ margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #e2e8f0; font-size: 0.75rem; color: #94a3b8; text-align: center; }}
+        @media print {{ body {{ padding: 0; }} .print-btn {{ display: none !important; }} }}
     </style>
 </head>
 <body>
@@ -172,7 +135,7 @@ def build_patient_html(sample_id, rows_table_html):
             </div>
         </div>
         <div class="patient-box">
-            <div><b>Identificador de Muestra:</b> {sample_id}</div>
+            <div><b>Código de Paciente / Muestra:</b> {sample_id}</div>
             <div><b>Metodología:</b> Secuenciación por amplicones ONT • Ensamblaje y Pulido con Medaka</div>
         </div>
         <table>
@@ -199,37 +162,63 @@ def build_patient_html(sample_id, rows_table_html):
 
 def main():
     args = parse_args()
-
     out_dir = os.path.dirname(os.path.abspath(args.output_html))
     os.makedirs(out_dir, exist_ok=True)
 
-    # 1. Parsear datos de profundidad media
+    mapping = load_sample_mapping(args.sample_sheet)
+
+    # 1. Parsear datos de cobertura
+    # Clave: (final_sample_id, genotype_clean_o_raw) -> depth
     cov_data = {}
-    all_samples_found = set()
+    all_samples = set()
+
     for cov_path in args.cov_files:
-        sample_id = os.path.basename(cov_path).split("_positive_genotypes")[0]
-        all_samples_found.add(sample_id)
+        fname = os.path.basename(cov_path)
+        # Extraer muestra antes del sufijo _positive_genotypes
+        raw_sample = fname.split("_positive_genotypes")[0]
+        final_sample = resolve_id(raw_sample, mapping)
+        all_samples.add(final_sample)
+
         if os.path.exists(cov_path) and os.path.getsize(cov_path) > 0:
             df = pd.read_csv(cov_path, sep="\t", header=None, names=["genotype", "depth"])
             for _, r in df.iterrows():
-                cov_data[(sample_id, str(r["genotype"]))] = float(r["depth"])
+                raw_g = str(r["genotype"])
+                clean_g, num_g = clean_genotype_name(raw_g)
+                d_val = float(r["depth"])
+                
+                # Indexar con variantes para match garantizado
+                cov_data[(final_sample, clean_g)] = d_val
+                cov_data[(final_sample, raw_g)] = d_val
+                if num_g:
+                    cov_data[(final_sample, f"HPV{num_g}")] = d_val
 
-    # 2. Parsear consensos FASTA generados por Medaka
+    # 2. Parsear consensos FASTA
     records = []
-    seen_combinations = set()
+    seen = set()
 
     for fpath in args.fasta_files:
+        fname = os.path.basename(fpath)
+        
+        # Identificar la muestra de forma robusta por el nombre del archivo
+        if "_consensus_" in fname:
+            sample_part = fname.split("_consensus_")[0]
+        else:
+            sample_part = fname.split(".")[0]
+
+        final_sample = resolve_id(sample_part, mapping)
+        all_samples.add(final_sample)
+
         for rec in SeqIO.parse(fpath, "fasta"):
-            parts = rec.id.split("_", 1)
-            sample_id = parts[0]
-            genotype_raw = parts[1] if len(parts) > 1 else rec.id
+            # Limpiar nombre del genotipo
+            genotype_clean, genotype_num = clean_genotype_name(rec.id)
+            if not genotype_num:
+                genotype_clean, genotype_num = clean_genotype_name(fname)
 
-            genotype_clean, genotype_num = clean_genotype_name(genotype_raw)
-
-            record_key = (sample_id, genotype_clean)
-            if record_key in seen_combinations:
+            # Deduplicación por paciente y genotipo
+            key = (final_sample, genotype_clean)
+            if key in seen:
                 continue
-            seen_combinations.add(record_key)
+            seen.add(key)
 
             seq_str = str(rec.seq).upper()
             total_len = len(seq_str)
@@ -239,16 +228,20 @@ def main():
 
             risk_label, risk_color, risk_bg, risk_level = get_risk_info(genotype_num)
 
+            # Obtener profundidad
             depth = 0.0
-            for (s_id, g_orig), d_val in cov_data.items():
-                if s_id == sample_id:
-                    clean_orig, _ = clean_genotype_name(g_orig)
-                    if clean_orig == genotype_clean or g_orig in genotype_raw or genotype_raw in g_orig:
+            if (final_sample, genotype_clean) in cov_data:
+                depth = cov_data[(final_sample, genotype_clean)]
+            elif (final_sample, f"HPV{genotype_num}") in cov_data:
+                depth = cov_data[(final_sample, f"HPV{genotype_num}")]
+            else:
+                for (s_id, g_name), d_val in cov_data.items():
+                    if s_id == final_sample and (genotype_clean in g_name or str(genotype_num) in g_name):
                         depth = d_val
                         break
 
             records.append({
-                "sample": sample_id,
+                "sample": final_sample,
                 "genotype": genotype_clean,
                 "genotype_num": genotype_num,
                 "risk_label": risk_label,
@@ -261,12 +254,12 @@ def main():
             })
 
     df_records = pd.DataFrame(records)
-    total_samples = len(all_samples_found)
+    total_samples = len(all_samples)
     total_detections = len(df_records)
     total_hr = len(df_records[df_records["risk_label"].str.contains("Alto Riesgo")]) if not df_records.empty else 0
-    sorted_samples = sorted(list(all_samples_found))
+    sorted_samples = sorted(list(all_samples))
 
-    # 3. Construir accesos directos superiores
+    # 3. Construir accesos directos
     barcode_buttons_html = ""
     for sample in sorted_samples:
         sample_df = df_records[df_records["sample"] == sample] if not df_records.empty else pd.DataFrame()
@@ -288,7 +281,7 @@ def main():
         </a>
         """
 
-    # 4. Construir secciones por Barcode y generar archivos individuales en disco
+    # 4. Construir secciones y reportes individuales
     sections_html = ""
     for sample in sorted_samples:
         sample_df = df_records[df_records["sample"] == sample] if not df_records.empty else pd.DataFrame()
@@ -323,13 +316,12 @@ def main():
                 </tr>
                 """
 
-        # Generar y escribir el archivo individual en disco
-        individual_filename = f"reporte_{sample}.html"
+        safe_sample_name = re.sub(r"[^a-zA-Z0-9_-]", "_", sample)
+        individual_filename = f"reporte_{safe_sample_name}.html"
         individual_filepath = os.path.join(out_dir, individual_filename)
         with open(individual_filepath, "w", encoding="utf-8") as f_ind:
             f_ind.write(build_patient_html(sample, rows_table))
 
-        # Tarjeta para el reporte global con enlace al reporte individual
         sections_html += f"""
         <div class="section-card" id="{sample}">
             <div class="section-card-header">
@@ -392,7 +384,6 @@ def main():
             print-color-adjust: exact !important;
         }}
         .container {{ max-width: 1100px; margin: 0 auto; }}
-        
         .header {{
             background: var(--surface);
             border: 1px solid var(--border);
@@ -548,7 +539,6 @@ def main():
 </head>
 <body>
     <div class="container">
-        <!-- Encabezado Institucional -->
         <div class="header">
             <div>
                 <h1 class="title">Informe de Genotipado VPH</h1>
@@ -559,10 +549,9 @@ def main():
             </div>
         </div>
 
-        <!-- Indicadores Globales -->
         <div class="kpi-grid">
             <div class="kpi-card">
-                <div class="kpi-label">Barcodes Analizados</div>
+                <div class="kpi-label">Muestras Analizadas</div>
                 <div class="kpi-value">{total_samples}</div>
             </div>
             <div class="kpi-card">
@@ -575,14 +564,12 @@ def main():
             </div>
         </div>
 
-        <!-- Botonera de Accesos Directos -->
-        <div class="nav-section-title">Muestras Procesadas (Acceso Rápido)</div>
+        <div class="nav-section-title">Pacientes Procesados (Acceso Rápido)</div>
         <div class="nav-grid">
             {barcode_buttons_html}
         </div>
 
-        <!-- Secciones por Barcode -->
-        <div class="nav-section-title">Detalle por Muestra</div>
+        <div class="nav-section-title">Detalle por Paciente</div>
         {sections_html}
     </div>
 </body>
@@ -591,8 +578,8 @@ def main():
 
     with open(args.output_html, "w", encoding="utf-8") as f:
         f.write(html_content)
-    print(f"Reporte global generado: {args.output_html}")
-    print(f"Reportes individuales generados para {len(sorted_samples)} muestra(s) en: {out_dir}/")
+    print(f"Reporte global compilado exitosamente: {args.output_html}")
+    print(f"Reportes individuales generados: {len(sorted_samples)} muestra(s).")
 
 if __name__ == "__main__":
     main()
