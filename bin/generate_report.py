@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
 import re
+import base64
 import argparse
 import pandas as pd
 from Bio import SeqIO
@@ -9,77 +10,142 @@ from Bio import SeqIO
 HIGH_RISK = {"16", "18", "31", "33", "35", "39", "45", "51", "52", "56", "58", "59", "68"}
 PROB_HIGH_RISK = {"26", "53", "66", "67", "70", "73", "82"}
 
+# Color corporativo unificado ENBIDIA
+COLOR_ENBIDIA = "#72B01D"
+COLOR_ENBIDIA_TINT = "#f3f9ed"
+COLOR_ENBIDIA_BORDER = "#cfe6b0"
+
 def clean_genotype_name(raw_name):
-    """Convierte cadenas como 'HPV52_L1_lcl_Human' a ('HPV Genotipo 52', '52')."""
     m = re.search(r"HPV(\d+)", raw_name, re.IGNORECASE)
     if m:
         return f"HPV Genotipo {m.group(1)}", m.group(1)
     return raw_name, None
 
 def get_risk_info(genotype_num):
-    """Devuelve etiqueta de riesgo, color del texto y del badge."""
     if genotype_num in HIGH_RISK:
         return "Alto Riesgo (HR)", "#dc2626", "#fef2f2", 3
     elif genotype_num in PROB_HIGH_RISK:
         return "Riesgo Probable", "#d97706", "#fffbeb", 2
-    return "Bajo Riesgo / No oncogénico", "#53ad32", "#f2f9ef", 1
+    return "Bajo Riesgo / No oncogénico", COLOR_ENBIDIA, COLOR_ENBIDIA_TINT, 1
 
 def load_sample_mapping(sample_sheet_path):
-    """Carga mapeo flexible barcode -> patient_id."""
     mapping = {}
     if not sample_sheet_path or not os.path.exists(sample_sheet_path):
         return mapping
-
     try:
         with open(sample_sheet_path, 'r', encoding='utf-8') as f:
             first_line = f.readline()
             sep = '\t' if '\t' in first_line else (';' if ';' in first_line else ',')
-
         df = pd.read_csv(sample_sheet_path, sep=sep)
         b_col = next((c for c in df.columns if any(k in str(c).lower() for k in ["barcode", "sample_id", "alias"])), None)
         p_col = next((c for c in df.columns if any(k in str(c).lower() for k in ["patient", "codigo", "code", "paciente", "id", "muestra", "nombre"])), None)
-
         if not b_col or not p_col or b_col == p_col:
             if len(df.columns) >= 2:
-                b_col = df.columns[0]
-                p_col = df.columns[1]
-
+                b_col, p_col = df.columns[0], df.columns[1]
         if b_col and p_col:
             for _, row in df.iterrows():
-                b_val = str(row[b_col]).strip()
-                p_val = str(row[p_col]).strip()
+                b_val, p_val = str(row[b_col]).strip(), str(row[p_col]).strip()
                 if b_val and p_val and p_val.lower() != "nan":
                     mapping[b_val] = p_val
     except Exception as e:
         print(f"[ADVERTENCIA] Error leyendo sample_sheet: {e}")
-
     return mapping
 
 def resolve_id(raw_str, mapping):
-    """Obtiene el ID de paciente final si viene en bruto como barcode o ya mapeado."""
     raw_clean = raw_str.strip()
-    # Si ya coincide con un código de paciente existente
     if raw_clean in mapping.values():
         return raw_clean
-    # Si coincide con la clave de barcode directa
     if raw_clean in mapping:
         return mapping[raw_clean]
-    # Si contiene una subcadena tipo barcode12
     m = re.search(r"(barcode\d+)", raw_clean, re.IGNORECASE)
     if m and m.group(1) in mapping:
         return mapping[m.group(1)]
     return raw_clean
 
+def get_logo_html(logo_path=None, css_class="logo-header", is_footer=False):
+    search_paths = [
+        logo_path,
+        "logo.png",
+        "assets/logo.png",
+        "../logo.png",
+        "assets/logo_enbidia.png"
+    ]
+    for path in search_paths:
+        if path and os.path.exists(path):
+            try:
+                with open(path, "rb") as img_f:
+                    b64 = base64.b64encode(img_f.read()).decode("utf-8")
+                ext = os.path.splitext(path)[1].lower().replace(".", "")
+                if ext == "jpg": ext = "jpeg"
+                return f'<img src="data:image/{ext};base64,{b64}" class="{css_class}" alt="ENBIDIA ESPOL">'
+            except Exception:
+                pass
+
+    # SVG de respaldo en caso de que no exista el archivo físico
+    svg_size = 92 if is_footer else 76
+    font_size = 19 if is_footer else 17
+    return f"""
+    <div class="{css_class} espol-brand-badge" style="display: inline-flex; align-items: center; gap: 18px;">
+        <svg width="{svg_size}" height="{svg_size}" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" style="flex-shrink: 0;">
+            <circle cx="50" cy="50" r="43" stroke="{COLOR_ENBIDIA}" stroke-width="6.5" stroke-linecap="round"/>
+            <path d="M 23 54 C 23 37 39 33 54 33 C 69 33 75 42 75 51 C 75 54 73 56 69 56 L 31 56 C 31 67 40 70 52 70 C 62 70 67 66 70 63" 
+                  stroke="{COLOR_ENBIDIA}" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M 33 46 C 36 39 44 38 52 38 C 60 38 67 40 67 47" 
+                  stroke="{COLOR_ENBIDIA}" stroke-width="6" stroke-linecap="round"/>
+        </svg>
+        <div style="display: flex; flex-direction: column; justify-content: center; line-height: 1.25; color: {COLOR_ENBIDIA}; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+            <span style="font-size: {font_size}px; font-weight: 800; letter-spacing: -0.015em;">Laboratorio para Ensayos</span>
+            <span style="font-size: {font_size}px; font-weight: 800; letter-spacing: -0.015em;">Biológicos y Diagnósticos - ENBIDIA</span>
+        </div>
+    </div>
+    """
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Reporte HTML de Genotipado VPH")
-    parser.add_argument("--cov-files", nargs="+", required=True, help="Archivos positive_genotypes.tsv")
-    parser.add_argument("--fasta-files", nargs="+", required=True, help="Archivos FASTA generados por Medaka")
-    parser.add_argument("--sample-sheet", default=None, help="Ruta al sample_sheet.csv")
-    parser.add_argument("--depth-files", nargs="*", default=[], help="No utilizado")
-    parser.add_argument("--output-html", default="hpv_pipeline_report.html", help="Ruta del HTML resultante")
+    parser.add_argument("--cov-files", nargs="+", required=True)
+    parser.add_argument("--fasta-files", nargs="*", default=[])
+    parser.add_argument("--sample-sheet", default=None)
+    parser.add_argument("--depth-files", nargs="*", default=[])
+    parser.add_argument("--output-html", default="hpv_pipeline_report.html")
+    parser.add_argument("--logo-path", default=None, help="Ruta al archivo logo.png transparente")
+    parser.add_argument("--min-qual", default="10")
+    parser.add_argument("--min-len", default="100")
+    parser.add_argument("--max-len", default="500")
+    parser.add_argument("--trim-start", default="20")
+    parser.add_argument("--trim-end", default="20")
+    parser.add_argument("--primer-validation", default=None)
+    parser.add_argument("--min-depth", default="30")
+    parser.add_argument("--medaka-model", default="Autodetectado")
     return parser.parse_args()
 
-def build_patient_html(sample_id, rows_table_html):
+def build_params_table_html(args):
+    return f"""
+    <div class="params-card">
+        <div class="params-card-header">
+            <span>⚙️ PARÁMETROS DE CONTROL DE CALIDAD Y GENOTIPADO</span>
+        </div>
+        <div class="params-grid">
+            <div class="param-item">
+                <span class="param-name">Calidad Mínima</span>
+                <span class="param-val">Q{args.min_qual}</span>
+            </div>
+            <div class="param-item">
+                <span class="param-name">Tamaño Amplicón</span>
+                <span class="param-val">{args.min_len} – {args.max_len} pb</span>
+            </div>
+            <div class="param-item">
+                <span class="param-name">Profundidad Media</span>
+                <span class="param-val">≥ {args.min_depth}×</span>
+            </div>
+            <div class="param-item">
+                <span class="param-name">Modelo Consenso</span>
+                <span class="param-val param-model">{args.medaka_model}</span>
+            </div>
+        </div>
+    </div>
+    """
+
+def build_patient_html(sample_id, rows_table_html, params_html, logo_top_html, logo_bottom_html):
     return f"""<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -93,33 +159,60 @@ def build_patient_html(sample_id, rows_table_html):
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
             margin: 0; padding: 2rem; color: #1f2937; background-color: #ffffff;
         }}
-        .container {{ max-width: 900px; margin: 0 auto; }}
+        .container {{ max-width: 980px; margin: 0 auto; }}
         .header {{
-            border-bottom: 3px solid #53ad32; padding-bottom: 1.25rem; margin-bottom: 1.75rem;
-            display: flex; justify-content: space-between; align-items: flex-start;
+            border-bottom: 3.5px solid {COLOR_ENBIDIA}; padding-bottom: 1.5rem; margin-bottom: 1.75rem;
+            display: flex; justify-content: space-between; align-items: center; gap: 1.5rem;
         }}
-        .title {{ font-size: 1.4rem; font-weight: 800; color: #53ad32 !important; margin: 0; }}
-        .subtitle {{ font-size: 0.85rem; color: #64748b; margin-top: 0.35rem; font-weight: 500; }}
+        .title {{ font-size: 1.6rem; font-weight: 800; color: {COLOR_ENBIDIA} !important; margin: 0; }}
+        .subtitle {{ font-size: 0.9rem; color: #64748b; margin-top: 0.35rem; font-weight: 500; }}
+        .header-right {{ display: flex; align-items: center; gap: 1.5rem; }}
+        .logo-header {{ max-height: 96px; width: auto; object-fit: contain; image-rendering: -webkit-optimize-contrast; }}
         .patient-box {{
-            background-color: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #53ad32;
-            border-radius: 4px; padding: 1rem 1.25rem; margin-bottom: 1.75rem; font-size: 0.9rem; line-height: 1.6;
+            background-color: #f8fafc; border: 1px solid #e2e8f0; border-left: 4.5px solid {COLOR_ENBIDIA};
+            border-radius: 8px; padding: 1.15rem 1.4rem; margin-bottom: 1.5rem; font-size: 0.92rem; line-height: 1.6;
         }}
         .print-btn {{
-            background: #53ad32; color: #ffffff; border: none; border-radius: 0.375rem;
-            padding: 0.45rem 0.85rem; font-size: 0.8rem; font-weight: 600; cursor: pointer;
+            background: {COLOR_ENBIDIA}; color: #ffffff; border: none; border-radius: 0.4rem;
+            padding: 0.55rem 1.05rem; font-size: 0.85rem; font-weight: 700; cursor: pointer; transition: opacity 0.2s;
         }}
         .print-btn:hover {{ opacity: 0.9; }}
-        table {{ width: 100%; border-collapse: collapse; text-align: left; font-size: 0.875rem; }}
-        th, td {{ padding: 0.85rem 1rem; border-bottom: 1px solid #e2e8f0; }}
+        .params-card {{
+            background: #fdfdfd; border: 1px solid #e2e8f0; border-radius: 8px;
+            margin-bottom: 1.75rem; overflow: hidden; font-size: 0.8rem;
+        }}
+        .params-card-header {{
+            background: #f8fafc; padding: 0.55rem 1.25rem; font-weight: 700; color: #475569;
+            border-bottom: 1px solid #e2e8f0; text-transform: uppercase; letter-spacing: 0.04em;
+        }}
+        .params-grid {{
+            display: grid; grid-template-columns: repeat(4, 1fr);
+            gap: 1rem; padding: 1rem 1.25rem;
+        }}
+        .param-item {{ display: flex; flex-direction: column; min-width: 0; }}
+        .param-name {{ font-size: 0.72rem; color: #64748b; text-transform: uppercase; font-weight: 700; letter-spacing: 0.03em; }}
+        .param-val {{ font-size: 1rem; font-weight: 800; color: #1e293b; margin-top: 4px; white-space: nowrap; }}
+        .param-model {{
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+            font-size: 0.82rem; font-weight: 700; color: #0f172a; word-break: break-all; white-space: normal;
+        }}
+        table {{ width: 100%; border-collapse: collapse; text-align: left; font-size: 0.875rem; margin-bottom: 1.5rem; }}
+        th, td {{ padding: 0.9rem 1.15rem; border-bottom: 1px solid #e2e8f0; }}
         th {{ background-color: #f8fafc !important; color: #64748b; font-size: 0.75rem; font-weight: 700; text-transform: uppercase; }}
         .font-bold {{ font-weight: 600; color: #111827; }}
-        .badge {{ padding: 0.25rem 0.65rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 700; display: inline-block; }}
+        .badge {{ padding: 0.3rem 0.75rem; border-radius: 9999px; font-size: 0.78rem; font-weight: 700; display: inline-block; }}
         .progress-bar {{
-            background-color: #e2e8f0; border-radius: 9999px; height: 7px; width: 80px;
-            display: inline-block; vertical-align: middle; margin-right: 0.4rem; overflow: hidden;
+            background-color: #e2e8f0; border-radius: 9999px; height: 8px; width: 85px;
+            display: inline-block; vertical-align: middle; margin-right: 0.45rem; overflow: hidden;
         }}
-        .progress-fill {{ background-color: #53ad32 !important; height: 100%; border-radius: 9999px; }}
-        .footer-note {{ margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #e2e8f0; font-size: 0.75rem; color: #94a3b8; text-align: center; }}
+        .progress-fill {{ background-color: {COLOR_ENBIDIA} !important; height: 100%; border-radius: 9999px; }}
+        .footer-block {{
+            margin-top: 4rem; padding-top: 2.25rem; border-top: 1px solid #e2e8f0;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.25rem;
+        }}
+        .logo-footer {{ max-height: 110px; width: auto; object-fit: contain; image-rendering: -webkit-optimize-contrast; }}
+        .footer-note {{ font-size: 0.82rem; color: #94a3b8; text-align: center; font-weight: 500; }}
+        @media (max-width: 800px) {{ .params-grid {{ grid-template-columns: repeat(2, 1fr); }} }}
         @media print {{ body {{ padding: 0; }} .print-btn {{ display: none !important; }} }}
     </style>
 </head>
@@ -128,16 +221,18 @@ def build_patient_html(sample_id, rows_table_html):
         <div class="header">
             <div>
                 <div class="title">Informe Individual de Genotipado VPH</div>
-                <div class="subtitle">HPV-PipeSeq • Laboratorio Para Ensayos Biológicos y Diagnósticos ENBIDIA - ESPOL</div>
+                <div class="subtitle">HPV-PipeSeq • Genotipado de Amplicones L1</div>
             </div>
-            <div>
+            <div class="header-right">
+                {logo_top_html}
                 <button class="print-btn" onclick="window.print()">Imprimir / Guardar PDF</button>
             </div>
         </div>
         <div class="patient-box">
             <div><b>Código de Paciente / Muestra:</b> {sample_id}</div>
-            <div><b>Metodología:</b> Secuenciación por amplicones ONT • Ensamblaje y Pulido con Medaka</div>
+            <div><b>Metodología:</b> Secuenciación de amplicones ONT L1 • Mapeo competitivo & Consenso Medaka</div>
         </div>
+        {params_html}
         <table>
             <thead>
                 <tr>
@@ -148,12 +243,14 @@ def build_patient_html(sample_id, rows_table_html):
                     <th>Cobertura</th>
                 </tr>
             </thead>
-            <tbody>
-                {rows_table_html}
-            </tbody>
+            <tbody>{rows_table_html}</tbody>
         </table>
-        <div class="footer-note">
-            Este documento constituye un informe bioinformático preliminar de genotipado molecular. ENBIDIA - ESPOL.
+        
+        <div class="footer-block">
+            {logo_bottom_html}
+            <div class="footer-note">
+                Laboratorio para Ensayos Biológicos y Diagnósticos ENBIDIA • Escuela Superior Politécnica del Litoral.
+            </div>
         </div>
     </div>
 </body>
@@ -164,57 +261,53 @@ def main():
     args = parse_args()
     out_dir = os.path.dirname(os.path.abspath(args.output_html))
     os.makedirs(out_dir, exist_ok=True)
-
     mapping = load_sample_mapping(args.sample_sheet)
+    params_html = build_params_table_html(args)
 
-    # 1. Parsear datos de cobertura
-    # Clave: (final_sample_id, genotype_clean_o_raw) -> depth
+    # Una sola fuente de logo transparente para ambas posiciones
+    logo_top_html = get_logo_html(args.logo_path, css_class="logo-header", is_footer=False)
+    logo_bottom_html = get_logo_html(args.logo_path, css_class="logo-footer", is_footer=True)
+
     cov_data = {}
     all_samples = set()
 
     for cov_path in args.cov_files:
+        if not os.path.exists(cov_path):
+            continue
         fname = os.path.basename(cov_path)
-        # Extraer muestra antes del sufijo _positive_genotypes
         raw_sample = fname.split("_positive_genotypes")[0]
         final_sample = resolve_id(raw_sample, mapping)
         all_samples.add(final_sample)
+        if os.path.getsize(cov_path) > 0:
+            try:
+                df = pd.read_csv(cov_path, sep="\t", header=None, names=["genotype", "depth"])
+                for _, r in df.iterrows():
+                    raw_g = str(r["genotype"]).strip()
+                    clean_g, num_g = clean_genotype_name(raw_g)
+                    d_val = float(r["depth"])
+                    cov_data[(final_sample, clean_g)] = d_val
+                    cov_data[(final_sample, raw_g)] = d_val
+                    if num_g:
+                        cov_data[(final_sample, f"HPV{num_g}")] = d_val
+            except Exception:
+                pass
 
-        if os.path.exists(cov_path) and os.path.getsize(cov_path) > 0:
-            df = pd.read_csv(cov_path, sep="\t", header=None, names=["genotype", "depth"])
-            for _, r in df.iterrows():
-                raw_g = str(r["genotype"])
-                clean_g, num_g = clean_genotype_name(raw_g)
-                d_val = float(r["depth"])
-                
-                # Indexar con variantes para match garantizado
-                cov_data[(final_sample, clean_g)] = d_val
-                cov_data[(final_sample, raw_g)] = d_val
-                if num_g:
-                    cov_data[(final_sample, f"HPV{num_g}")] = d_val
-
-    # 2. Parsear consensos FASTA
     records = []
     seen = set()
 
     for fpath in args.fasta_files:
+        if not os.path.exists(fpath):
+            continue
         fname = os.path.basename(fpath)
-        
-        # Identificar la muestra de forma robusta por el nombre del archivo
-        if "_consensus_" in fname:
-            sample_part = fname.split("_consensus_")[0]
-        else:
-            sample_part = fname.split(".")[0]
-
+        sample_part = fname.split("_consensus_")[0] if "_consensus_" in fname else fname.split(".")[0]
         final_sample = resolve_id(sample_part, mapping)
         all_samples.add(final_sample)
 
         for rec in SeqIO.parse(fpath, "fasta"):
-            # Limpiar nombre del genotipo
             genotype_clean, genotype_num = clean_genotype_name(rec.id)
             if not genotype_num:
                 genotype_clean, genotype_num = clean_genotype_name(fname)
 
-            # Deduplicación por paciente y genotipo
             key = (final_sample, genotype_clean)
             if key in seen:
                 continue
@@ -227,18 +320,8 @@ def main():
             pct_compl = (resolved / total_len * 100) if total_len > 0 else 0.0
 
             risk_label, risk_color, risk_bg, risk_level = get_risk_info(genotype_num)
-
-            # Obtener profundidad
-            depth = 0.0
-            if (final_sample, genotype_clean) in cov_data:
-                depth = cov_data[(final_sample, genotype_clean)]
-            elif (final_sample, f"HPV{genotype_num}") in cov_data:
-                depth = cov_data[(final_sample, f"HPV{genotype_num}")]
-            else:
-                for (s_id, g_name), d_val in cov_data.items():
-                    if s_id == final_sample and (genotype_clean in g_name or str(genotype_num) in g_name):
-                        depth = d_val
-                        break
+            depth = cov_data.get((final_sample, genotype_clean), 
+                                 cov_data.get((final_sample, f"HPV{genotype_num}"), 0.0))
 
             records.append({
                 "sample": final_sample,
@@ -259,16 +342,14 @@ def main():
     total_hr = len(df_records[df_records["risk_label"].str.contains("Alto Riesgo")]) if not df_records.empty else 0
     sorted_samples = sorted(list(all_samples))
 
-    # 3. Construir accesos directos
     barcode_buttons_html = ""
     for sample in sorted_samples:
         sample_df = df_records[df_records["sample"] == sample] if not df_records.empty else pd.DataFrame()
         n_hits = len(sample_df)
         hr_count = len(sample_df[sample_df["risk_level"] == 3]) if not sample_df.empty else 0
-
         if hr_count > 0:
             hr_text = "Genotipo de Alto Riesgo Detectado"
-            hr_style = "color: #111827; font-weight: 800;"
+            hr_style = "color: #dc2626; font-weight: 800;"
         else:
             hr_text = "Sin Genotipos de Alto Riesgo Detectados"
             hr_style = "color: #64748b; font-weight: 600;"
@@ -281,19 +362,11 @@ def main():
         </a>
         """
 
-    # 4. Construir secciones y reportes individuales
     sections_html = ""
     for sample in sorted_samples:
         sample_df = df_records[df_records["sample"] == sample] if not df_records.empty else pd.DataFrame()
-
         if sample_df.empty:
-            rows_table = """
-            <tr>
-                <td colspan="5" style="text-align: center; color: #9ca3af; padding: 1.5rem;">
-                    No se identificaron genotipos por encima del umbral de cobertura mínima.
-                </td>
-            </tr>
-            """
+            rows_table = f"""<tr><td colspan="5" style="text-align: center; color: #9ca3af; padding: 1.5rem;">No se identificaron genotipos por encima del umbral de corte clínico (≥ {args.min_depth}×).</td></tr>"""
         else:
             rows_table = ""
             for _, r in sample_df.iterrows():
@@ -305,12 +378,10 @@ def main():
                             {r['risk_label']}
                         </span>
                     </td>
-                    <td><b>{r['depth']:.2f}x</b></td>
+                    <td><b>{r['depth']:.2f}×</b></td>
                     <td>{r['length']} pb</td>
                     <td>
-                        <div class="progress-bar">
-                            <div class="progress-fill" style="width: {r['completeness']}%;"></div>
-                        </div>
+                        <div class="progress-bar"><div class="progress-fill" style="width: {r['completeness']}%;"></div></div>
                         <span style="font-size: 0.8rem; font-weight: 600; color: #4b5563;">{r['completeness']}%</span>
                     </td>
                 </tr>
@@ -320,7 +391,7 @@ def main():
         individual_filename = f"reporte_{safe_sample_name}.html"
         individual_filepath = os.path.join(out_dir, individual_filename)
         with open(individual_filepath, "w", encoding="utf-8") as f_ind:
-            f_ind.write(build_patient_html(sample, rows_table))
+            f_ind.write(build_patient_html(sample, rows_table, params_html, logo_top_html, logo_bottom_html))
 
         sections_html += f"""
         <div class="section-card" id="{sample}">
@@ -329,11 +400,7 @@ def main():
                     <div class="sample-tag">{sample}</div>
                     <div class="sample-meta">Resultados de Secuenciación & Consenso</div>
                 </div>
-                <div>
-                    <a href="{individual_filename}" target="_blank" class="btn-individual">
-                        Reporte Individual ↗
-                    </a>
-                </div>
+                <div><a href="{individual_filename}" target="_blank" class="btn-individual">Reporte Individual ↗</a></div>
             </div>
             <div style="overflow-x: auto;">
                 <table>
@@ -346,15 +413,12 @@ def main():
                             <th>Cobertura</th>
                         </tr>
                     </thead>
-                    <tbody>
-                        {rows_table}
-                    </tbody>
+                    <tbody>{rows_table}</tbody>
                 </table>
             </div>
         </div>
         """
 
-    # 5. Template HTML global
     html_content = f"""<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -363,9 +427,9 @@ def main():
     <title>HPV-PipeSeq Report | ENBIDIA - ESPOL</title>
     <style>
         :root {{
-            --primary: #53ad32;
-            --primary-tint: #f2f9ef;
-            --primary-border: #c8e7bc;
+            --primary: {COLOR_ENBIDIA};
+            --primary-tint: {COLOR_ENBIDIA_TINT};
+            --primary-border: {COLOR_ENBIDIA_BORDER};
             --bg: #f8fafc;
             --surface: #ffffff;
             --text-dark: #1f2937;
@@ -375,166 +439,81 @@ def main():
         * {{ box-sizing: border-box; }}
         body {{
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-            background-color: var(--bg);
-            color: var(--text-dark);
-            margin: 0;
-            padding: 2.5rem 1.5rem;
-            scroll-behavior: smooth;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
+            background-color: var(--bg); color: var(--text-dark); margin: 0; padding: 2.5rem 1.5rem;
+            scroll-behavior: smooth; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;
         }}
-        .container {{ max-width: 1100px; margin: 0 auto; }}
+        .container {{ max-width: 1150px; margin: 0 auto; }}
         .header {{
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-top: 4px solid var(--primary);
-            border-radius: 0.75rem;
-            padding: 1.75rem;
-            margin-bottom: 2rem;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+            background: var(--surface); border: 1px solid var(--border); border-top: 4.5px solid var(--primary);
+            border-radius: 0.85rem; padding: 1.85rem 2.25rem; margin-bottom: 1.75rem;
+            display: flex; justify-content: space-between; align-items: center; box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+            gap: 2rem;
         }}
-        .title {{ font-size: 1.5rem; font-weight: 800; color: var(--primary); margin: 0; }}
-        .subtitle {{ font-size: 0.875rem; color: var(--text-muted); margin-top: 0.35rem; font-weight: 500; }}
-        
-        .kpi-grid {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 1rem;
-            margin-bottom: 2rem;
+        .title {{ font-size: 1.8rem; font-weight: 800; color: var(--primary); margin: 0; }}
+        .subtitle {{ font-size: 0.95rem; color: var(--text-muted); margin-top: 0.45rem; font-weight: 500; }}
+        .logo-header {{ max-height: 96px; width: auto; object-fit: contain; image-rendering: -webkit-optimize-contrast; }}
+        .params-card {{
+            background: var(--surface); border: 1px solid var(--border); border-radius: 0.75rem;
+            margin-bottom: 2rem; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,0.03);
         }}
-        .kpi-card {{
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: 0.75rem;
-            padding: 1.25rem;
-            box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+        .params-card-header {{
+            background: #fafafa; padding: 0.75rem 1.25rem; font-weight: 700; font-size: 0.8rem;
+            color: #475569; border-bottom: 1px solid var(--border); text-transform: uppercase; letter-spacing: 0.05em;
         }}
-        .kpi-label {{ font-size: 0.75rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; }}
+        .params-grid {{
+            display: grid; grid-template-columns: repeat(4, 1fr);
+            gap: 1.25rem; padding: 1.25rem 1.5rem;
+        }}
+        .param-item {{ display: flex; flex-direction: column; min-width: 0; }}
+        .param-name {{ font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700; letter-spacing: 0.03em; }}
+        .param-val {{ font-size: 1.05rem; font-weight: 800; color: var(--text-dark); margin-top: 4px; white-space: nowrap; }}
+        .param-model {{
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+            font-size: 0.85rem; font-weight: 700; color: #0f172a; word-break: break-all; white-space: normal;
+        }}
+        .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-bottom: 2rem; }}
+        .kpi-card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 0.75rem; padding: 1.25rem; box-shadow: 0 1px 2px rgba(0,0,0,0.03); }}
+        .kpi-label {{ font-size: 0.75rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; }}
         .kpi-value {{ font-size: 2rem; font-weight: 800; color: var(--text-dark); margin-top: 0.25rem; }}
-
-        .nav-section-title {{
-            font-size: 0.85rem;
-            font-weight: 700;
-            color: var(--text-muted);
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            margin-bottom: 0.75rem;
-        }}
-        .nav-grid {{
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-            gap: 0.85rem;
-            margin-bottom: 2.5rem;
-        }}
+        .nav-section-title {{ font-size: 0.85rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; margin-bottom: 0.75rem; }}
+        .nav-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.85rem; margin-bottom: 2.5rem; }}
         .nav-card {{
-            display: flex;
-            flex-direction: column;
-            justify-content: center;
-            padding: 1.1rem 1.2rem;
-            background-color: var(--primary-tint);
-            border: 1px solid var(--primary-border);
-            border-radius: 0.6rem;
-            text-decoration: none;
-            transition: transform 0.15s ease, box-shadow 0.15s ease;
+            display: flex; flex-direction: column; justify-content: center; padding: 1.1rem 1.2rem;
+            background-color: var(--primary-tint); border: 1px solid var(--primary-border); border-radius: 0.6rem;
+            text-decoration: none; transition: transform 0.15s ease;
         }}
-        .nav-card:hover {{
-            transform: translateY(-2px);
-            box-shadow: 0 4px 6px -1px rgba(0,0,0,0.06);
-            border-color: var(--primary);
-        }}
-        .nav-card-title {{
-            font-size: 0.8rem;
-            font-weight: 700;
-            color: #374151;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            margin-bottom: 0.35rem;
-        }}
-        .nav-card-main {{
-            font-size: 1rem;
-            font-weight: 800;
-            color: var(--primary);
-            line-height: 1.2;
-        }}
-        .nav-card-sub {{
-            font-size: 0.78rem;
-            margin-top: 0.35rem;
-            letter-spacing: 0.01em;
-        }}
-
-        .section-card {{
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: 0.75rem;
-            margin-bottom: 1.5rem;
-            overflow: hidden;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.03);
-        }}
+        .nav-card:hover {{ transform: translateY(-2px); border-color: var(--primary); }}
+        .nav-card-title {{ font-size: 0.8rem; font-weight: 700; color: #374151; text-transform: uppercase; margin-bottom: 0.35rem; }}
+        .nav-card-main {{ font-size: 1rem; font-weight: 800; color: var(--primary); }}
+        .nav-card-sub {{ font-size: 0.78rem; margin-top: 0.35rem; }}
+        .section-card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 0.75rem; margin-bottom: 1.5rem; overflow: hidden; }}
         .section-card-header {{
-            background: #fafafa;
-            border-bottom: 1px solid var(--border);
-            padding: 1rem 1.25rem;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 0.75rem;
+            background: #fafafa; border-bottom: 1px solid var(--border); padding: 1rem 1.25rem;
+            display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;
         }}
         .sample-tag {{ font-size: 1.1rem; font-weight: 800; color: var(--primary); }}
         .sample-meta {{ font-size: 0.85rem; color: #64748b; font-weight: 500; }}
-
         .btn-individual {{
-            display: inline-block;
-            background-color: #ffffff;
-            color: var(--primary);
-            border: 1px solid var(--primary);
-            border-radius: 0.375rem;
-            padding: 0.4rem 0.85rem;
-            font-size: 0.8rem;
-            font-weight: 700;
-            text-decoration: none;
-            transition: all 0.15s ease;
+            display: inline-block; background-color: #ffffff; color: var(--primary); border: 1px solid var(--primary);
+            border-radius: 0.375rem; padding: 0.4rem 0.85rem; font-size: 0.8rem; font-weight: 700; text-decoration: none;
         }}
-        .btn-individual:hover {{
-            background-color: var(--primary);
-            color: #ffffff;
-        }}
-
+        .btn-individual:hover {{ background-color: var(--primary); color: #ffffff; }}
         table {{ width: 100%; border-collapse: collapse; text-align: left; font-size: 0.875rem; }}
         th, td {{ padding: 0.85rem 1.25rem; border-bottom: 1px solid var(--border); }}
-        th {{
-            background: #f8fafc;
-            color: #64748b;
-            font-size: 0.75rem;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-        }}
+        th {{ background: #f8fafc; color: #64748b; font-size: 0.75rem; font-weight: 700; text-transform: uppercase; }}
         tr:last-child td {{ border-bottom: none; }}
         tr:hover td {{ background: #fafafa; }}
         .font-bold {{ font-weight: 600; color: var(--text-dark); }}
-
-        .badge {{
-            padding: 0.25rem 0.65rem;
-            border-radius: 9999px;
-            font-size: 0.75rem;
-            font-weight: 700;
-            display: inline-block;
-        }}
-        .progress-bar {{
-            background: #e2e8f0;
-            border-radius: 9999px;
-            height: 7px;
-            width: 85px;
-            display: inline-block;
-            vertical-align: middle;
-            margin-right: 0.5rem;
-            overflow: hidden;
-        }}
+        .badge {{ padding: 0.25rem 0.65rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 700; display: inline-block; }}
+        .progress-bar {{ background: #e2e8f0; border-radius: 9999px; height: 7px; width: 85px; display: inline-block; vertical-align: middle; margin-right: 0.5rem; overflow: hidden; }}
         .progress-fill {{ background: var(--primary); height: 100%; border-radius: 9999px; }}
+        .footer-block {{
+            margin-top: 4.5rem; padding-top: 2.5rem; border-top: 1px solid var(--border);
+            display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.25rem;
+        }}
+        .logo-footer {{ max-height: 110px; width: auto; object-fit: contain; image-rendering: -webkit-optimize-contrast; }}
+        .footer-note {{ font-size: 0.85rem; color: var(--text-muted); text-align: center; font-weight: 500; }}
+        @media (max-width: 900px) {{ .params-grid {{ grid-template-columns: repeat(2, 1fr); }} }}
     </style>
 </head>
 <body>
@@ -542,44 +521,36 @@ def main():
         <div class="header">
             <div>
                 <h1 class="title">Informe de Genotipado VPH</h1>
-                <div class="subtitle">HPV-PipeSeq • Laboratorio Para Ensayos Biológicos y Diagnósticos ENBIDIA - ESPOL</div>
+                <div class="subtitle">HPV-PipeSeq • Genotipado de Amplicones L1</div>
             </div>
-            <div>
-                <span class="badge" style="background: var(--primary-tint); color: var(--primary); border: 1px solid var(--primary-border);">Pipeline Finalizado</span>
+            <div style="display: flex; align-items: center;">
+                {logo_top_html}
             </div>
         </div>
-
+        {params_html}
         <div class="kpi-grid">
-            <div class="kpi-card">
-                <div class="kpi-label">Muestras Analizadas</div>
-                <div class="kpi-value">{total_samples}</div>
-            </div>
-            <div class="kpi-card">
-                <div class="kpi-label">Detecciones Totales</div>
-                <div class="kpi-value">{total_detections}</div>
-            </div>
-            <div class="kpi-card">
-                <div class="kpi-label">Genotipos Alto Riesgo (HR)</div>
-                <div class="kpi-value" style="color: #dc2626;">{total_hr}</div>
-            </div>
+            <div class="kpi-card"><div class="kpi-label">Muestras Analizadas</div><div class="kpi-value">{total_samples}</div></div>
+            <div class="kpi-card"><div class="kpi-label">Detecciones Totales</div><div class="kpi-value">{total_detections}</div></div>
+            <div class="kpi-card"><div class="kpi-label">Genotipos Alto Riesgo (HR)</div><div class="kpi-value" style="color: #dc2626;">{total_hr}</div></div>
         </div>
-
         <div class="nav-section-title">Pacientes Procesados (Acceso Rápido)</div>
-        <div class="nav-grid">
-            {barcode_buttons_html}
-        </div>
-
+        <div class="nav-grid">{barcode_buttons_html}</div>
         <div class="nav-section-title">Detalle por Paciente</div>
         {sections_html}
+        
+        <div class="footer-block">
+            {logo_bottom_html}
+            <div class="footer-note">
+                Laboratorio para Ensayos Biológicos y Diagnósticos ENBIDIA • Escuela Superior Politécnica del Litoral.
+            </div>
+        </div>
     </div>
 </body>
 </html>
 """
-
     with open(args.output_html, "w", encoding="utf-8") as f:
         f.write(html_content)
     print(f"Reporte global compilado exitosamente: {args.output_html}")
-    print(f"Reportes individuales generados: {len(sorted_samples)} muestra(s).")
 
 if __name__ == "__main__":
     main()
