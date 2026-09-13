@@ -7,20 +7,25 @@ nextflow.enable.dsl=2
 */
 
 // --- PARAMETERS & DEFAULT VALUES ---
-params.fastqs       = "/home/alberto.plaza__espol.edu.ec/PROYECTOS/HPV/raws/2_16.12.2025/barcode*/*.fastq.gz"
-params.ref_fasta    = "/home/alberto.plaza__espol.edu.ec/PROYECTOS/HPV/references/224_references.fasta"
-params.outdir       = "/home/alberto.plaza__espol.edu.ec/PROYECTOS/HPV/results"
+params.fastqs           = "/home/alberto.plaza__espol.edu.ec/PROYECTOS/HPV/raws/2_16.12.2025/barcode*/*.fastq.gz"
+params.ref_fasta        = "/home/alberto.plaza__espol.edu.ec/PROYECTOS/HPV/references/224_references.fasta"
+params.primers_bed      = "${projectDir}/references/primers.bed"
+params.filter_both_ends = true
+params.outdir           = "/home/alberto.plaza__espol.edu.ec/PROYECTOS/HPV/results"
 
 // Quality Control Parameters
-params.min_qual     = 12
-params.min_len      = 100
-params.max_len      = 500
-params.trim_start   = 0
-params.trim_end     = 25
-params.sample_sheet = "${projectDir}/data_test/sample_sheet.csv"
+params.min_qual             = 10
+params.min_len              = 100
+params.max_len              = 500
+params.trim_start           = 20
+params.trim_end             = 20
+params.sample_sheet         = "${projectDir}/data_test/sample_sheet.csv"
+params.logo_path = "${projectDir}/logo.png"
+params.run_porechop         = true
+params.porechop_abi_opts    = "--check_reads 1000 --extra_end_trim 2"
 
 // Genotyping & Consensus Parameters
-params.min_depth    = 30.0
+params.min_depth            = 30.0
 
 
 /*
@@ -56,22 +61,19 @@ process DETECT_MEDAKA_MODEL {
     script:
     """
     #!/bin/bash
-    # 1. Extraer la cadena de basecall_model_version_id de la cabecera (ej: dna_r10.4.1_e8.2_400bps_hac@v5.2.0)
+    # 1. Extraer la cadena de basecall_model_version_id de la cabecera
     RAW_MODEL=\$(gzip -dc ${any_fastq} | head -n 4 | grep -o 'basecall_model_version_id=[^ ]*' | cut -d'=' -f2 | head -n 1)
 
-    # 2. Normalizar a la sintaxis interna de Medaka (eliminar 'dna_', reemplazar '@' por '_', y quitar puntos antes de la versión)
-    # Ejemplo: dna_r10.4.1_e8.2_400bps_hac@v5.2.0 -> r1041_e82_400bps_hac_v5.2.0
+    # 2. Normalizar a la sintaxis interna de Medaka
     CLEAN_KEY=\$(echo "\$RAW_MODEL" | sed -E 's/^dna_//; s/@/_/; s/r10\\.4\\.1/r1041/; s/e8\\.2/e82/')
 
-    # 3. Formatear la lista de modelos de Medaka a una sola columna limpia
-    # Elimina 'Available: ', cambia comas por saltos de línea y quita espacios
+    # 3. Formatear la lista de modelos de Medaka
     medaka tools list_models | sed 's/Available: //' | tr ',' '\\n' | tr -d ' ' > available_models.txt
 
-    # 4. Buscar coincidencia exacta o la versión más compatible
+    # 4. Buscar coincidencia exacta o compatible
     MATCH=\$(grep -w "\$CLEAN_KEY" available_models.txt | head -n 1)
 
     if [ -z "\$MATCH" ]; then
-        # Si no coincide la versión exacta (ej. v5.2.0), buscar por química y precisión (ej: r1041_e82_400bps_hac)
         BASE_PREFIX=\$(echo "\$CLEAN_KEY" | sed -E 's/_v[0-9].*//')
         MATCH=\$(grep "^\${BASE_PREFIX}" available_models.txt | grep -v 'variant' | grep -v 'dwells' | tail -n 1)
     fi
@@ -111,51 +113,64 @@ process QC {
     tuple val(sample_id), path("${sample_id}_V2.fastq.gz"), emit: fastq_qc
     path "NanoPlot_${sample_id}_V0"
     path "NanoPlot_${sample_id}_V1"
-    path "NanoQC_${sample_id}_V1"
-    path "NanoQC_${sample_id}_V2"
+    path "${sample_id}_porechop_abi.log", optional: true
 
     script:
     """
+    # 1. QC inicial con NanoPlot
     NanoPlot --fastq ${fastq_raw} -t ${task.cpus} -o "NanoPlot_${sample_id}_V0"
 
-    chopper -i ${fastq_raw} -q 12 -l 100 --maxlength 500 -t ${task.cpus} | gzip > "${sample_id}_V1.fastq.gz"
-
-    sleep 2
-
-    NanoPlot --fastq "${sample_id}_V1.fastq.gz" -t ${task.cpus} -o "NanoPlot_${sample_id}_V1"
-    nanoQC -o "NanoQC_${sample_id}_V1" "${sample_id}_V1.fastq.gz"
-
-    chopper -i "${sample_id}_V1.fastq.gz" \
+    # 2. Filtrado estricto por calidad media (Q) y tamaño de amplicón con chopper
+    chopper -i ${fastq_raw} \
         -q ${params.min_qual} \
         -l ${params.min_len} \
         --maxlength ${params.max_len} \
-        --trim-approach fixed-crop \
-        --headcrop ${params.trim_start} \
-        --tailcrop ${params.trim_end} \
-        -t ${task.cpus} | gzip > "${sample_id}_V2.fastq.gz"
+        -t ${task.cpus} | gzip > "chopped_temp.fastq.gz"
 
-    nanoQC -o "NanoQC_${sample_id}_V2" "${sample_id}_V2.fastq.gz"
+    # 3. Recorte de adaptadores y quimeras con porechop_abi (salida directa -o)
+    porechop_abi -i chopped_temp.fastq.gz \
+                 -o "${sample_id}_V2.fastq.gz" \
+                 --threads ${task.cpus} \
+                 ${params.porechop_abi_opts} > "${sample_id}_porechop_abi.log"
+
+    # 4. Limpieza de archivo intermedio
+    rm -f chopped_temp.fastq.gz
+
+    # 5. QC post-filtrado y post-recorte
+    NanoPlot --fastq "${sample_id}_V2.fastq.gz" -t ${task.cpus} -o "NanoPlot_${sample_id}_V1"
     """
 }
 
 process MAPEO {
-    tag "Mapping ${sample_id}"
+    tag "Mapping & Primer Clip on ${sample_id}"
     publishDir path: { "${params.outdir}/${sample_id}" }, mode: 'copy'
 
     input:
     tuple val(sample_id), path(fastq_qc)
     tuple path(ref_fasta), path(ref_fai)
+    path primers_bed
 
     output:
     tuple val(sample_id), path("${sample_id}_v2_sorted.bam"), path("${sample_id}_v2_sorted.bam.bai"), emit: bam_bai
 
     script:
+    def both_ends_flag = params.filter_both_ends ? "--both-ends" : ""
     """
+    # 1. Alineamiento inicial
     minimap2 -ax map-ont -t ${task.cpus} ${ref_fasta} ${fastq_qc} | \
-    samtools view -S -b - | \
+    samtools view -b -F 2308 -q 20 - | \
+    samtools sort -@ ${task.cpus} -o raw_sorted.bam -
+
+    # 2. Recorte validado de cebadores (EPI2ME wf-amplicon standard)
+    samtools ampliconclip \
+        -b ${primers_bed} \
+        ${both_ends_flag} \
+        --soft-clip \
+        raw_sorted.bam | \
     samtools sort -@ ${task.cpus} -o "${sample_id}_v2_sorted.bam" -
 
     samtools index "${sample_id}_v2_sorted.bam"
+    rm -f raw_sorted.bam
     """
 }
 
@@ -226,13 +241,14 @@ process MEDAKA_CONSENSUS {
 }
 
 process GENERATE_REPORT {
-    tag "Generating HPV HTML Reports"
+    tag "Generating HPV HTML Reports (LV)"
     publishDir path: "${params.outdir}/global_report", mode: 'copy'
 
     input:
     path cov_files
     path fasta_files
     path sample_sheet
+    val medaka_model
 
     output:
     path "hpv_pipeline_report.html", emit: global_report
@@ -240,11 +256,18 @@ process GENERATE_REPORT {
 
     script:
     def sheet_flag = sample_sheet.name != 'NO_FILE' ? "--sample-sheet ${sample_sheet}" : ""
+    def logo_flag  = (params.logo_path && file(params.logo_path).exists()) ? "--logo-path ${params.logo_path}" : ""
     """
-    python3 ${projectDir}/bin/generate_report.py \
+    python3 ${projectDir}/bin/generate_reportLV.py \
         --cov-files ${cov_files} \
         --fasta-files ${fasta_files} \
         ${sheet_flag} \
+        ${logo_flag} \
+        --min-qual "${params.min_qual}" \
+        --min-len "${params.min_len}" \
+        --max-len "${params.max_len}" \
+        --min-depth "${params.min_depth}" \
+        --medaka-model "${medaka_model}" \
         --output-html hpv_pipeline_report.html
     """
 }
@@ -262,12 +285,11 @@ workflow {
     ========================================================================================
     Input FASTQs         : ${params.fastqs}
     Reference FASTA      : ${params.ref_fasta}
+    Primers BED          : ${params.primers_bed}
     Output Directory     : ${params.outdir}
     Min Quality Score    : ${params.min_qual}
-    Min Read Length      : ${params.min_len}
-    Max Read Length      : ${params.max_len}
-    Trim Head (bp)       : ${params.trim_start}
-    Trim Tail (bp)       : ${params.trim_end}
+    Read Length Window   : ${params.min_len} - ${params.max_len} bp
+    Primer Clipping      : samtools ampliconclip (both-ends: ${params.filter_both_ends})
     Min Consensus Depth  : ${params.min_depth}x
     Medaka Model         : [Auto-detecting from FASTQ headers]
     ========================================================================================
@@ -301,8 +323,9 @@ workflow {
     // 2. Unificar fragmentos de lectura
     CONCAT_FASTQS(raw_fastqs_ch)
 
-    // 3. Indexar genoma de referencia
+    // 3. Indexar genoma de referencia y canal de primers BED
     ref_fasta_file = file(params.ref_fasta, checkIfExists: true)
+    primers_bed_file = file(params.primers_bed, checkIfExists: true)
     INDEX_REFERENCE(ref_fasta_file)
     indexed_ref_ch = INDEX_REFERENCE.out.indexed_ref
 
@@ -313,9 +336,9 @@ workflow {
         .first()
         .view { model -> ">>> Medaka model successfully detected: ${model.trim()} <<<" }
 
-    // 5. Control de calidad sobre lecturas unificadas y mapeo
+    // 5. Control de calidad y alineamiento con validación de primers
     QC(CONCAT_FASTQS.out.merged_fastq)
-    MAPEO(QC.out.fastq_qc, indexed_ref_ch)
+    MAPEO(QC.out.fastq_qc, indexed_ref_ch, primers_bed_file)
     GET_COV_GENOTYPES(MAPEO.out.bam_bai)
 
     // 6. Filtrar genotipos con cobertura suficiente
@@ -332,11 +355,11 @@ workflow {
     // 8. Medaka consensus en pasada única
     MEDAKA_CONSENSUS(medaka_inputs_ch, indexed_ref_ch, detected_model_ch)
 
-    // 9. Recolectar archivos y generar reporte
+    // 9. Recolectar archivos y generar reporte con generate_reportLV.py
     all_cov_ch    = GET_COV_GENOTYPES.out.list_file.map { it[1] }.collect()
     all_fastas_ch = MEDAKA_CONSENSUS.out.fasta.collect()
     all_depth_ch  = MEDAKA_CONSENSUS.out.depth_tsv.collect()
 
     sheet_ch = params.sample_sheet ? file(params.sample_sheet) : file('NO_FILE')
-    GENERATE_REPORT(all_cov_ch, all_fastas_ch, sheet_ch)
+    GENERATE_REPORT(all_cov_ch, all_fastas_ch, sheet_ch, detected_model_ch)
 }
