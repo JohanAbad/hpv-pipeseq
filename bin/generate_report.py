@@ -29,27 +29,64 @@ def get_risk_info(genotype_num):
     return "Bajo Riesgo / No oncogénico", COLOR_ENBIDIA, COLOR_ENBIDIA_TINT, 1
 
 def load_sample_mapping(sample_sheet_path):
-    mapping = {}
+    """
+    Carga el mapeo barcode -> paciente normalizando a minúsculas
+    para evitar discrepancias de mayúsculas/minúsculas.
+    """
+    id_mapping = {}
+    type_mapping = {}
     if not sample_sheet_path or not os.path.exists(sample_sheet_path):
-        return mapping
+        return id_mapping, type_mapping
     try:
         with open(sample_sheet_path, 'r', encoding='utf-8') as f:
             first_line = f.readline()
             sep = '\t' if '\t' in first_line else (';' if ';' in first_line else ',')
         df = pd.read_csv(sample_sheet_path, sep=sep)
+        
         b_col = next((c for c in df.columns if any(k in str(c).lower() for k in ["barcode", "sample_id", "alias"])), None)
         p_col = next((c for c in df.columns if any(k in str(c).lower() for k in ["patient", "codigo", "code", "paciente", "id", "muestra", "nombre"])), None)
+        t_col = next((c for c in df.columns if any(k in str(c).lower() for k in ["type", "tipo", "sample_type", "control"])), None)
+        
         if not b_col or not p_col or b_col == p_col:
             if len(df.columns) >= 2:
                 b_col, p_col = df.columns[0], df.columns[1]
+                
         if b_col and p_col:
             for _, row in df.iterrows():
-                b_val, p_val = str(row[b_col]).strip(), str(row[p_col]).strip()
-                if b_val and p_val and p_val.lower() != "nan":
-                    mapping[b_val] = p_val
+                b_val = str(row[b_col]).strip()
+                p_val = str(row[p_col]).strip()
+                if not b_val or not p_val or p_val.lower() == "nan":
+                    continue
+                
+                id_mapping[b_val] = p_val
+                id_mapping[b_val.lower()] = p_val
+                
+                m = re.search(r"barcode0*(\d+)", b_val, re.IGNORECASE)
+                if m:
+                    num = int(m.group(1))
+                    id_mapping[f"barcode{num}"] = p_val
+                    id_mapping[f"barcode{num:02d}"] = p_val
+                
+                if t_col and pd.notna(row[t_col]):
+                    t_val = str(row[t_col]).strip().lower()
+                    if "pos" in t_val:
+                        type_mapping[p_val] = "control_pos"
+                    elif "neg" in t_val:
+                        type_mapping[p_val] = "control_neg"
+                    else:
+                        type_mapping[p_val] = "sample"
+                else:
+                    p_lower = p_val.lower()
+                    if any(k in p_lower for k in ["c+", "c_pos", "ctrl_pos", "control_pos", "positivo"]):
+                        type_mapping[p_val] = "control_pos"
+                    elif any(k in p_lower for k in ["c-", "c_neg", "ctrl_neg", "control_neg", "negativo", "ntc"]):
+                        type_mapping[p_val] = "control_neg"
+                    else:
+                        type_mapping[p_val] = "sample"
     except Exception as e:
         print(f"[ADVERTENCIA] Error leyendo sample_sheet: {e}")
-    return mapping
+    return id_mapping, type_mapping
+
 
 def resolve_id(raw_str, mapping):
     raw_clean = raw_str.strip()
@@ -57,9 +94,17 @@ def resolve_id(raw_str, mapping):
         return raw_clean
     if raw_clean in mapping:
         return mapping[raw_clean]
-    m = re.search(r"(barcode\d+)", raw_clean, re.IGNORECASE)
-    if m and m.group(1) in mapping:
-        return mapping[m.group(1)]
+    if raw_clean.lower() in mapping:
+        return mapping[raw_clean.lower()]
+    
+    m = re.search(r"(barcode0*(\d+))", raw_clean, re.IGNORECASE)
+    if m:
+        full_bc = m.group(1).lower()
+        num = int(m.group(2))
+        for candidate in [full_bc, f"barcode{num}", f"barcode{num:02d}"]:
+            if candidate in mapping:
+                return mapping[candidate]
+                
     return raw_clean
 
 def get_logo_html(logo_path=None, css_class="logo-header", is_footer=False):
@@ -81,7 +126,6 @@ def get_logo_html(logo_path=None, css_class="logo-header", is_footer=False):
             except Exception:
                 pass
 
-    # SVG de respaldo en caso de que no exista el archivo físico
     svg_size = 92 if is_footer else 76
     font_size = 19 if is_footer else 17
     return f"""
@@ -101,19 +145,16 @@ def get_logo_html(logo_path=None, css_class="logo-header", is_footer=False):
     """
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Reporte HTML de Genotipado VPH")
+    parser = argparse.ArgumentParser(description="Reporte HTML de Genotipado VPH con Validación de Controles")
     parser.add_argument("--cov-files", nargs="+", required=True)
     parser.add_argument("--fasta-files", nargs="*", default=[])
     parser.add_argument("--sample-sheet", default=None)
     parser.add_argument("--depth-files", nargs="*", default=[])
     parser.add_argument("--output-html", default="hpv_pipeline_report.html")
-    parser.add_argument("--logo-path", default=None, help="Ruta al archivo logo.png transparente")
+    parser.add_argument("--logo-path", default=None)
     parser.add_argument("--min-qual", default="10")
     parser.add_argument("--min-len", default="100")
     parser.add_argument("--max-len", default="500")
-    parser.add_argument("--trim-start", default="20")
-    parser.add_argument("--trim-end", default="20")
-    parser.add_argument("--primer-validation", default=None)
     parser.add_argument("--min-depth", default="30")
     parser.add_argument("--medaka-model", default="Autodetectado")
     return parser.parse_args()
@@ -141,6 +182,82 @@ def build_params_table_html(args):
                 <span class="param-name">Modelo Consenso</span>
                 <span class="param-val param-model">{args.medaka_model}</span>
             </div>
+        </div>
+    </div>
+    """
+
+def build_controls_card_html(ctrl_pos_samples, ctrl_neg_samples, df_records, min_depth):
+    """Construye las fichas de controles garantizando que siempre aparezcan ambas (positivo y negativo)."""
+    pos_cards = ""
+    if not ctrl_pos_samples:
+        pos_cards += """
+        <div class="ctrl-box ctrl-none">
+            <div class="ctrl-status">CONTROL NO DEFINIDO</div>
+            <div class="ctrl-title">Control Positivo (C+)</div>
+            <div class="ctrl-desc">Sin controles positivos definidos en el sample sheet.</div>
+        </div>
+        """
+    else:
+        for cp in ctrl_pos_samples:
+            cp_df = df_records[df_records["sample"] == cp] if not df_records.empty else pd.DataFrame()
+            n_hits = len(cp_df)
+            if n_hits > 0:
+                hits_str = ", ".join(cp_df["genotype"].tolist())
+                pos_cards += f"""
+                <div class="ctrl-box ctrl-pass">
+                    <div class="ctrl-status">✔ VALIDADO (PASS)</div>
+                    <div class="ctrl-title">{cp} (Control Positivo)</div>
+                    <div class="ctrl-desc">Genotipos detectados: <b>{hits_str}</b> con cobertura adecuada.</div>
+                </div>
+                """
+            else:
+                pos_cards += f"""
+                <div class="ctrl-box ctrl-fail">
+                    <div class="ctrl-status">✖ FALLO DE AMPLIFICACIÓN (FAIL)</div>
+                    <div class="ctrl-title">{cp} (Control Positivo)</div>
+                    <div class="ctrl-desc">No se detectó el amplicón de control (profundidad &lt; {min_depth}×).</div>
+                </div>
+                """
+
+    neg_cards = ""
+    if not ctrl_neg_samples:
+        neg_cards += """
+        <div class="ctrl-box ctrl-none">
+            <div class="ctrl-status">CONTROL NO DEFINIDO</div>
+            <div class="ctrl-title">Control Negativo (C-)</div>
+            <div class="ctrl-desc">Sin controles negativos definidos en el sample sheet.</div>
+        </div>
+        """
+    else:
+        for cn in ctrl_neg_samples:
+            cn_df = df_records[df_records["sample"] == cn] if not df_records.empty else pd.DataFrame()
+            n_hits = len(cn_df)
+            if n_hits == 0:
+                neg_cards += f"""
+                <div class="ctrl-box ctrl-pass">
+                    <div class="ctrl-status">✔ VALIDADO / LIMPIO (PASS)</div>
+                    <div class="ctrl-title">{cn} (Control Negativo)</div>
+                    <div class="ctrl-desc">Sin genotipos detectables.</div>
+                </div>
+                """
+            else:
+                hits_str = ", ".join(cn_df["genotype"].tolist())
+                neg_cards += f"""
+                <div class="ctrl-box ctrl-fail">
+                    <div class="ctrl-status">✖ POSIBLE CONTAMINACIÓN (FAIL)</div>
+                    <div class="ctrl-title">{cn} (Control Negativo)</div>
+                    <div class="ctrl-desc">Se detectaron secuencias de VPH: <b>{hits_str}</b>. Posible contaminación cruzada.</div>
+                </div>
+                """
+
+    return f"""
+    <div class="controls-container">
+        <div class="controls-header">
+            <span>🛡️ CONTROL DE CALIDAD DEL PROCESO DE SECUENCIACIÓN</span>
+        </div>
+        <div class="controls-grid">
+            {pos_cards}
+            {neg_cards}
         </div>
     </div>
     """
@@ -261,10 +378,10 @@ def main():
     args = parse_args()
     out_dir = os.path.dirname(os.path.abspath(args.output_html))
     os.makedirs(out_dir, exist_ok=True)
-    mapping = load_sample_mapping(args.sample_sheet)
+    
+    id_mapping, type_mapping = load_sample_mapping(args.sample_sheet)
     params_html = build_params_table_html(args)
 
-    # Una sola fuente de logo transparente para ambas posiciones
     logo_top_html = get_logo_html(args.logo_path, css_class="logo-header", is_footer=False)
     logo_bottom_html = get_logo_html(args.logo_path, css_class="logo-footer", is_footer=True)
 
@@ -276,7 +393,7 @@ def main():
             continue
         fname = os.path.basename(cov_path)
         raw_sample = fname.split("_positive_genotypes")[0]
-        final_sample = resolve_id(raw_sample, mapping)
+        final_sample = resolve_id(raw_sample, id_mapping)
         all_samples.add(final_sample)
         if os.path.getsize(cov_path) > 0:
             try:
@@ -300,7 +417,7 @@ def main():
             continue
         fname = os.path.basename(fpath)
         sample_part = fname.split("_consensus_")[0] if "_consensus_" in fname else fname.split(".")[0]
-        final_sample = resolve_id(sample_part, mapping)
+        final_sample = resolve_id(sample_part, id_mapping)
         all_samples.add(final_sample)
 
         for rec in SeqIO.parse(fpath, "fasta"):
@@ -337,22 +454,53 @@ def main():
             })
 
     df_records = pd.DataFrame(records)
-    total_samples = len(all_samples)
-    total_detections = len(df_records)
-    total_hr = len(df_records[df_records["risk_label"].str.contains("Alto Riesgo")]) if not df_records.empty else 0
-    sorted_samples = sorted(list(all_samples))
 
-    barcode_buttons_html = ""
-    for sample in sorted_samples:
-        sample_df = df_records[df_records["sample"] == sample] if not df_records.empty else pd.DataFrame()
-        n_hits = len(sample_df)
-        hr_count = len(sample_df[sample_df["risk_level"] == 3]) if not sample_df.empty else 0
-        if hr_count > 0:
-            hr_text = "Genotipo de Alto Riesgo Detectado"
-            hr_style = "color: #dc2626; font-weight: 800;"
+    patient_samples = []
+    ctrl_pos_samples = []
+    ctrl_neg_samples = []
+
+    for s in sorted(list(all_samples)):
+        stype = type_mapping.get(s, "sample")
+        if stype == "control_pos":
+            ctrl_pos_samples.append(s)
+        elif stype == "control_neg":
+            ctrl_neg_samples.append(s)
         else:
-            hr_text = "Sin Genotipos de Alto Riesgo Detectados"
-            hr_style = "color: #64748b; font-weight: 600;"
+            s_low = s.lower()
+            if any(k in s_low for k in ["c+", "c_pos", "ctrl_pos", "control_pos", "positivo"]):
+                ctrl_pos_samples.append(s)
+            elif any(k in s_low for k in ["c-", "c_neg", "ctrl_neg", "control_neg", "negativo", "ntc"]):
+                ctrl_neg_samples.append(s)
+            else:
+                patient_samples.append(s)
+
+    df_patients = df_records[df_records["sample"].isin(patient_samples)] if not df_records.empty else pd.DataFrame()
+    total_patient_samples = len(patient_samples)
+    total_patient_detections = len(df_patients)
+    total_hr_patients = len(df_patients[df_patients["risk_label"].str.contains("Alto Riesgo")]) if not df_patients.empty else 0
+
+    controls_html = build_controls_card_html(ctrl_pos_samples, ctrl_neg_samples, df_records, args.min_depth)
+
+    # Botones de acceso rápido adaptativos según nivel de riesgo detectado en la muestra
+    barcode_buttons_html = ""
+    for sample in patient_samples:
+        sample_df = df_patients[df_patients["sample"] == sample] if not df_patients.empty else pd.DataFrame()
+        n_hits = len(sample_df)
+        
+        if n_hits == 0:
+            hr_text = "Sin HPV detectado"
+            hr_style = "color: #94a3b8; font-weight: 600;"
+        else:
+            max_risk_level = sample_df["risk_level"].max() if not sample_df.empty else 1
+            if max_risk_level == 3:
+                hr_text = "Genotipo de Alto Riesgo Detectado"
+                hr_style = "color: #dc2626; font-weight: 800;"
+            elif max_risk_level == 2:
+                hr_text = "Genotipo de Riesgo Probable Detectado"
+                hr_style = "color: #d97706; font-weight: 800;"
+            else:
+                hr_text = "Bajo Riesgo / No Oncogénico"
+                hr_style = f"color: {COLOR_ENBIDIA}; font-weight: 700;"
 
         barcode_buttons_html += f"""
         <a href="#{sample}" class="nav-card">
@@ -363,8 +511,8 @@ def main():
         """
 
     sections_html = ""
-    for sample in sorted_samples:
-        sample_df = df_records[df_records["sample"] == sample] if not df_records.empty else pd.DataFrame()
+    for sample in patient_samples:
+        sample_df = df_patients[df_patients["sample"] == sample] if not df_patients.empty else pd.DataFrame()
         if sample_df.empty:
             rows_table = f"""<tr><td colspan="5" style="text-align: center; color: #9ca3af; padding: 1.5rem;">No se identificaron genotipos por encima del umbral de corte clínico (≥ {args.min_depth}×).</td></tr>"""
         else:
@@ -454,7 +602,7 @@ def main():
         .logo-header {{ max-height: 96px; width: auto; object-fit: contain; image-rendering: -webkit-optimize-contrast; }}
         .params-card {{
             background: var(--surface); border: 1px solid var(--border); border-radius: 0.75rem;
-            margin-bottom: 2rem; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+            margin-bottom: 1.5rem; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,0.03);
         }}
         .params-card-header {{
             background: #fafafa; padding: 0.75rem 1.25rem; font-weight: 700; font-size: 0.8rem;
@@ -471,6 +619,61 @@ def main():
             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
             font-size: 0.85rem; font-weight: 700; color: #0f172a; word-break: break-all; white-space: normal;
         }}
+        .controls-container {{
+            background: var(--surface); border: 1px solid var(--border); border-radius: 0.75rem;
+            margin-bottom: 2rem; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+        }}
+        .controls-header {{
+            background: #fafafa; padding: 0.75rem 1.25rem; font-weight: 700; font-size: 0.8rem;
+            color: #334155; border-bottom: 1px solid var(--border); text-transform: uppercase; letter-spacing: 0.05em;
+        }}
+        .controls-grid {{
+            display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 1rem; padding: 1.25rem;
+        }}
+        .ctrl-box {{
+            padding: 1.1rem 1.25rem; border-radius: 0.5rem; border: 1.5px solid;
+            display: flex; flex-direction: column; gap: 0.35rem;
+        }}
+        .ctrl-pass {{ 
+            background-color: var(--primary-tint); 
+            border-color: var(--primary-border); 
+            color: var(--primary); 
+        }}
+        .ctrl-fail {{ 
+            background-color: #fef2f2; 
+            border-color: #fecaca; 
+            color: #991b1b; 
+        }}
+        .ctrl-none {{
+            background-color: #f8fafc;
+            border-color: #cbd5e1;
+            color: #64748b;
+        }}
+        .ctrl-status {{ 
+            font-size: 0.78rem; 
+            font-weight: 800; 
+            letter-spacing: 0.04em; 
+            text-transform: uppercase; 
+        }}
+        .ctrl-title {{ 
+            font-size: 1rem; 
+            font-weight: 800; 
+            color: var(--primary); 
+        }}
+        .ctrl-desc {{ 
+            font-size: 0.84rem; 
+            color: #475569; 
+            line-height: 1.45;
+        }}
+        .ctrl-desc b {{
+            color: var(--primary);
+            font-weight: 800;
+        }}
+        .ctrl-fail .ctrl-title {{ color: #991b1b; }}
+        .ctrl-fail .ctrl-desc b {{ color: #991b1b; }}
+        .ctrl-none .ctrl-title {{ color: #475569; }}
+        
         .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-bottom: 2rem; }}
         .kpi-card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 0.75rem; padding: 1.25rem; box-shadow: 0 1px 2px rgba(0,0,0,0.03); }}
         .kpi-label {{ font-size: 0.75rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; }}
@@ -528,10 +731,11 @@ def main():
             </div>
         </div>
         {params_html}
+        {controls_html}
         <div class="kpi-grid">
-            <div class="kpi-card"><div class="kpi-label">Muestras Analizadas</div><div class="kpi-value">{total_samples}</div></div>
-            <div class="kpi-card"><div class="kpi-label">Detecciones Totales</div><div class="kpi-value">{total_detections}</div></div>
-            <div class="kpi-card"><div class="kpi-label">Genotipos Alto Riesgo (HR)</div><div class="kpi-value" style="color: #dc2626;">{total_hr}</div></div>
+            <div class="kpi-card"><div class="kpi-label">Muestras Analizadas (Pacientes)</div><div class="kpi-value">{total_patient_samples}</div></div>
+            <div class="kpi-card"><div class="kpi-label">Detecciones Totales</div><div class="kpi-value">{total_patient_detections}</div></div>
+            <div class="kpi-card"><div class="kpi-label">Genotipos Alto Riesgo (HR)</div><div class="kpi-value" style="color: #dc2626;">{total_hr_patients}</div></div>
         </div>
         <div class="nav-section-title">Pacientes Procesados (Acceso Rápido)</div>
         <div class="nav-grid">{barcode_buttons_html}</div>
