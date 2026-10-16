@@ -71,7 +71,7 @@ No `conda` environment is required anymore; the container replaces it.
    - `medaka_consensus` is run with the auto-detected model and `-r N` (uncovered positions are reported as `N`, never silently dropped or guessed).
    - A base-by-base depth profile of the internal region is generated, and the FASTA header is renamed to `<alias>_<genotype>` for traceability.
 
-10. **Clinical report generation (`GENERATE_REPORT`)**
+10. **Report generation (`GENERATE_REPORT`)**
     `generate_reportLV_en.py` (English) / `generate_reportLV.py` (Spanish) consolidate every coverage table, depth profile and consensus FASTA produced above into three deliverables:
     - **Oncogenic risk classification**: each positive genotype is tagged **High Risk (HR)**, **Probable High Risk**, or **Low Risk / Non-oncogenic**, based on the epidemiological/IARC classification (configurable in `HIGH_RISK` / `PROB_HIGH_RISK`).
     - **Alignment view**: consensus-vs-reference alignment (Needleman-Wunsch, affine gap penalty) with insertions, deletions and no-coverage (`N`) positions visually distinguished — colors are applied only to the consensus row, never the reference row.
