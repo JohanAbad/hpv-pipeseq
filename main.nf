@@ -636,7 +636,7 @@ process GENERATE_REPORT {
     """
     set -euo pipefail
 
-    python3 "${projectDir}/bin/generate_reportLV_en.py" \\
+    python3 "${projectDir}/bin/generate_report.py" \\
         --cov-files ${cov_files} \\
         --all-genotypes-files ${all_genotypes_files} \\
         --fasta-files ${fasta_files} \\
